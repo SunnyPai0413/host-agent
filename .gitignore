@@ -3,3 +3,17 @@ __pycache__/
 .pytest_cache/
 result
 result-*
+
+# Local runtime configs & sensitive data
+config.toml
+*.local.toml
+nodes.json
+*.local.json
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.db
+*.db-shm
+*.db-wal

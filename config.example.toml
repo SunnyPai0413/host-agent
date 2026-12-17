@@ -1,0 +1,122 @@
+# Host Agent + Dashboard configuration template.
+# Copy this file to `config.toml` and replace the example placeholders with
+# your real host, TLS, allowlist, and node values. `config.toml` is ignored by
+# Git and must not be committed.
+
+# ---------------------------------------------------------------------------
+# Host Agent (`agent/host_agent/config.py`)
+# ---------------------------------------------------------------------------
+[agent]
+hostname = "node-01"
+port = 8449
+bind_address = "::"
+# runuser_bin = "runuser"
+
+[agent.tls]
+cert_file = "/etc/host-agent/tls/fullchain.pem"
+key_file = "/etc/host-agent/tls/key.pem"
+
+[agent.access_control]
+# Real peer IPv4/IPv6 addresses allowed to call the agent API.
+allowed_ips = ["192.0.2.10", "2001:db8::10"]
+# Exact browser origins allowed by CORS (no "*" or "null").
+allowed_origins = ["http://127.0.0.1:8765"]
+mutation_header = "X-Host-Agent-Request"
+# mutation_value = "1"
+
+[agent.dcg]
+# Optional DCG one-time approval queue API.
+enable = false
+bin = "dcg"
+config_file = "/etc/dcg/config.toml"
+state_dir = "/var/lib/dcg"
+# Set user = "" to run DCG as the agent user instead of a dedicated user.
+user = "dcg-gate"
+# runuser_bin = "runuser"
+# env_bin = "env"
+# coreutils_path = "/usr/bin:/bin"
+
+[agent.monitoring]
+enable = true
+profiles = ["common"]
+# Possible host classes: bare-metal, local-vm, cloud-vps, iot, workstation
+host_class = "bare-metal"
+# Set parent_host = "" when there is no parent host.
+parent_host = ""
+public_egress_interfaces = []
+ignored_total_net_prefixes = ["tailscale", "wg"]
+storage_dir = "/var/lib/host-agent"
+memory_budget_mb = 3.0
+sqlite_cache_kb = 2048
+watched_units = []
+
+# Optional per-metric overrides:
+# [agent.monitoring.metrics."cpu.total_pct"]
+# interval_sec = 1
+# persist_tier = "1m"
+
+# Optional per-collector overrides:
+# [agent.monitoring.collectors."gateway.sfp"]
+# enable = true
+# interval_sec = 300
+
+[agent.monitoring.integrations]
+# Optional read-only integrations; leave disabled/empty when not in use.
+# multi_wan_status_file = "/run/multi-wan/status.json"
+# mosdns_metrics_url = "http://127.0.0.1:9153/metrics"
+# caddy_metrics_url = "http://127.0.0.1:2019/metrics"
+# kea_lease_dir = "/var/lib/kea/leases"
+# acme_dir = "/var/lib/acme"
+proxy_tcp_ports = []
+postgresql = false
+docker = false
+cups = false
+zfs = false
+device_paths = []
+
+[agent.monitoring.integrations.nixos_deploy]
+enable = false
+state_dir = "/var/lib/nixos-deploy"
+profile_link = "/nix/var/nix/profiles/system"
+
+# Optional Hysteria2 stats endpoint:
+# [agent.monitoring.integrations.hysteria2_stats]
+# listen = "127.0.0.1:9999"
+# secret_file = "/run/secrets/hysteria2_stats_secret"
+
+# Optional rsync mirror log declarations:
+# [[agent.monitoring.integrations.rsync_mirrors]]
+# name = "example-mirror"
+# unit = "rsync-mirror.service"
+# log_file = "/var/log/rsync-mirror.log"
+
+# Optional tool path overrides:
+# [agent.monitoring.tool_paths]
+# systemctl = "/run/current-system/sw/bin/systemctl"
+
+# ---------------------------------------------------------------------------
+# Dashboard (`dashboard/serve.py`)
+# ---------------------------------------------------------------------------
+[dashboard]
+bind = "127.0.0.1"
+port = 8765
+title = "Host Agent Dashboard"
+mutation_header = "X-Host-Agent-Request"
+
+# Either point to an external declarative nodes.json:
+# nodes_file = "nodes.json"
+#
+# ...or declare nodes inline. Inline nodes are wrapped as
+# {"nodes": [...]} for the frontend, and `base_url` / `dcg_enabled`
+# are automatically normalized to `baseUrl` / `dcgEnabled`.
+[[dashboard.nodes]]
+hostname = "node-01"
+domain = "node-01.example.invalid"
+base_url = "https://192.0.2.11:8449"
+dcg_enabled = false
+
+[[dashboard.nodes]]
+hostname = "node-02"
+domain = "node-02.example.invalid"
+base_url = "https://192.0.2.12:8449"
+dcg_enabled = true

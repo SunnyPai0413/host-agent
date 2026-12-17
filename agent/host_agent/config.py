@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import tomllib
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Union
 
 IPAddr = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
@@ -16,6 +17,14 @@ def normalize_ip(raw: str) -> IPAddr:
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         return addr.ipv4_mapped
     return addr
+
+
+def _optional_str(value: Any) -> Optional[str]:
+    """Treat empty strings (used instead of null in TOML) as None."""
+    if value is None:
+        return None
+    text = str(value)
+    return text if text != "" else None
 
 
 @dataclass(frozen=True)
@@ -68,7 +77,7 @@ class DcgConfig:
             bin=str(data.get("bin") or "dcg"),
             config_file=str(data.get("config_file", "/etc/dcg/config.toml")),
             state_dir=str(data.get("state_dir", "/var/lib/dcg")),
-            user=data.get("user", "dcg-gate"),
+            user=_optional_str(data.get("user", "dcg-gate")),
             runuser_bin=str(data.get("runuser_bin", "runuser")),
             env_bin=str(data.get("env_bin", "env")),
             coreutils_path=str(data.get("coreutils_path", "/usr/bin:/bin")),
@@ -119,7 +128,7 @@ class MonitoringConfig:
             enable=bool(data.get("enable", True)),
             profiles=tuple(str(p) for p in data.get("profiles", ("common",))),
             host_class=str(data.get("host_class", "bare-metal")),
-            parent_host=data.get("parent_host"),
+            parent_host=_optional_str(data.get("parent_host")),
             public_egress_interfaces=tuple(str(i) for i in data.get("public_egress_interfaces", ())),
             ignored_total_net_prefixes=tuple(
                 str(i) for i in data.get("ignored_total_net_prefixes", ("tailscale", "wg"))
@@ -167,12 +176,25 @@ class HostAgentConfig:
 
     @classmethod
     def from_file(cls, path: Union[str, Path]) -> "HostAgentConfig":
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        config_path = Path(path)
+        text = config_path.read_text(encoding="utf-8")
+        if config_path.suffix.lower() == ".toml":
+            raw = tomllib.loads(text)
+            if isinstance(raw, dict) and isinstance(raw.get("agent"), dict) and "hostname" not in raw:
+                raw = raw["agent"]
+        else:
+            raw = json.loads(text)
         return cls.from_dict(raw)
 
     @classmethod
     def from_env(cls) -> "HostAgentConfig":
         cfg_path = os.environ.get("HOST_AGENT_CONFIG")
         if not cfg_path:
-            raise RuntimeError("HOST_AGENT_CONFIG environment variable is required")
+            local_config = Path.cwd() / "config.toml"
+            if not local_config.is_file():
+                raise RuntimeError(
+                    "HOST_AGENT_CONFIG is not set and ./config.toml was not found; "
+                    "set HOST_AGENT_CONFIG or create config.toml from config.example.toml"
+                )
+            cfg_path = str(local_config)
         return cls.from_file(cfg_path)
