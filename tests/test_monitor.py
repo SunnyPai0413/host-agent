@@ -131,7 +131,7 @@ class MonitorSuiteTest(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertEqual(count_established_tcp_by_local_ports({443}, proc), 1)
-        self.assertEqual(parse_smartctl_json("{}", 2)["state"], "sleeping")
+        self.assertEqual(parse_smartctl_json("{}", 2)["state"], "error")
         self.assertEqual(parse_prometheus_text('m{a="1"} 9\n')["m"][0][1], 9.0)
         self.assertEqual(parse_sfp_ddm("Module temperature : 40.0 degrees C\n")["temp_c"], 40.0)
 
@@ -185,6 +185,15 @@ class MonitorSuiteTest(unittest.TestCase):
                 {"id": 198, "name": "Offline_Uncorrectable", "value": 100, "worst": 100, "thresh": 0, "raw": {"value": 1, "string": "1"}},
                 {"id": 199, "name": "UDMA_CRC_Error_Count", "value": 100, "worst": 100, "thresh": 0, "raw": {"value": 0, "string": "0"}},
             ]},
+            "ata_smart_error_log": {"summary": {"revision": 5, "count": 2}},
+            "ata_smart_error_log_extended": {
+                "revision": 5,
+                "count": 2,
+                "table": [
+                    {"error_number": 1, "lifetime_hours": 100, "status": {"string": "UNC"}, "message": "error one"},
+                    {"error_number": 2, "lifetime_hours": 200, "status": {"string": "UNC"}, "message": "error two"},
+                ],
+            },
         }
         hdd = parse_smartctl_full(json.dumps(hdd_data), 0)
         self.assertEqual(hdd["state"], "active")
@@ -198,6 +207,11 @@ class MonitorSuiteTest(unittest.TestCase):
         self.assertEqual(hdd["hdd"]["198"], 1.0)
         self.assertEqual(hdd["hdd"]["rpm"], 7200)
         self.assertIn("194", hdd["ata_attributes"])
+        self.assertTrue(hdd["error_log"]["supported"])
+        self.assertEqual(hdd["error_log"]["count"], 2)
+        self.assertEqual(len(hdd["error_log"]["entries"]), 2)
+        self.assertEqual(hdd["error_log"]["entries"][0]["message"], "error one")
+        self.assertEqual(hdd["error_log"]["entries"][0]["status"], "UNC")
 
         samsung_data = {
             "model_name": "Samsung SSD 860 EVO 500GB",
@@ -214,7 +228,7 @@ class MonitorSuiteTest(unittest.TestCase):
         }
         sata = parse_smartctl_full(json.dumps(samsung_data), 0)
         self.assertEqual(sata["type"], "sata_ssd")
-        self.assertEqual(sata["sata"]["vendor_profile"], "samsung")
+        self.assertEqual(sata["sata"]["vendor_profile"], "samsung_750_840_850_860_870")
         self.assertTrue(sata["sata"]["vendor_supported"])
         self.assertEqual(sata["ssd_life_remaining_pct"], 98.0)
         self.assertEqual(sata["total_written_bytes"], 1000 * 512.0)
@@ -229,6 +243,38 @@ class MonitorSuiteTest(unittest.TestCase):
         self.assertFalse(unknown["sata"]["vendor_supported"])
         self.assertIsNone(unknown["ssd_life_remaining_pct"])
         self.assertIsNone(unknown["total_written_bytes"])
+
+        unknown_series_data = json.loads(json.dumps(samsung_data))
+        unknown_series_data["model_name"] = "Samsung SSD 470 Series 256GB"
+        unknown_series = parse_smartctl_full(json.dumps(unknown_series_data), 0)
+        self.assertFalse(unknown_series["sata"]["vendor_supported"])
+        self.assertIsNone(unknown_series["ssd_life_remaining_pct"])
+        self.assertIsNone(unknown_series["total_written_bytes"])
+
+        wrong_name_data = json.loads(json.dumps(samsung_data))
+        wrong_name_data["ata_smart_attributes"]["table"][0]["name"] = "Vendor_Specific_Attribute"
+        wrong_name = parse_smartctl_full(json.dumps(wrong_name_data), 0)
+        self.assertIsNone(wrong_name["ssd_life_remaining_pct"])
+        self.assertIsNone(wrong_name["sata"]["pe_cycles"])
+
+        intel_data = {
+            "model_name": "INTEL SSDSC2BB480G4",
+            "smart_status": {"passed": True},
+            "temperature": {"current": 32},
+            "ata_smart_attributes": {"table": [
+                {"id": 233, "name": "Media_Wearout_Indicator", "value": 95, "worst": 95, "thresh": 0, "raw": {"value": 5, "string": "5"}},
+                {"id": 241, "name": "Host_Writes_32MiB", "value": 99, "worst": 99, "thresh": 0, "raw": {"value": 10, "string": "10"}},
+                {"id": 232, "name": "Available_Reserved_Space", "value": 100, "worst": 100, "thresh": 10, "raw": {"value": 100, "string": "100"}},
+                {"id": 187, "name": "Reported_Uncorrect", "value": 100, "worst": 100, "thresh": 0, "raw": {"value": 0, "string": "0"}},
+                {"id": 199, "name": "UDMA_CRC_Error_Count", "value": 100, "worst": 100, "thresh": 0, "raw": {"value": 0, "string": "0"}},
+            ]},
+        }
+        intel = parse_smartctl_full(json.dumps(intel_data), 0)
+        self.assertEqual(intel["sata"]["vendor_profile"], "intel_sata_ssdsc")
+        self.assertTrue(intel["sata"]["vendor_supported"])
+        self.assertEqual(intel["ssd_life_remaining_pct"], 95.0)
+        self.assertEqual(intel["total_written_bytes"], 10 * 32 * 1024 * 1024)
+        self.assertEqual(intel["sata"]["available_spare"], 100.0)
 
         nvme_data = {
             "model_name": "NVMe Test",
@@ -250,6 +296,9 @@ class MonitorSuiteTest(unittest.TestCase):
                 "thm_temp1_trans_count": 1,
                 "thm_temp1_total_time": 5,
             },
+            "nvme_error_information_log": {"entries": [
+                {"error_number": 1, "status": "err", "message": "nvme error"},
+            ]},
         }
         nvme = parse_smartctl_full(json.dumps(nvme_data), 0)
         self.assertEqual(nvme["type"], "nvme")
@@ -261,10 +310,28 @@ class MonitorSuiteTest(unittest.TestCase):
         self.assertEqual(nvme["nvme"]["media_errors"], 1)
         self.assertEqual(nvme["nvme"]["temperature_sensors"], [40, 41])
         self.assertEqual(nvme["nvme"]["thm_temp1_trans_count"], 1)
+        self.assertTrue(nvme["error_log"]["supported"])
+        self.assertEqual(nvme["error_log"]["count"], 2)
+        self.assertEqual(len(nvme["error_log"]["entries"]), 1)
 
-        self.assertEqual(parse_smartctl_full("{}", 2)["state"], "sleeping")
+        # Exit status alone must not be treated as standby; JSON messages disambiguate states.
+        self.assertEqual(parse_smartctl_full("{}", 2)["state"], "error")
+        standby = parse_smartctl_full(json.dumps({"smartctl": {"messages": [{"string": "Device is in STANDBY mode, exit(2)"}]}}), 2)
+        self.assertEqual(standby["state"], "sleeping")
+        open_failed = parse_smartctl_full(json.dumps({"smartctl": {"messages": [{"string": "Smartctl open device: /dev/sda failed: No such device"}]}}), 2)
+        self.assertEqual(open_failed["state"], "open_failed")
         unsupported = parse_smartctl_full(json.dumps({"smartctl": {"messages": [{"string": "Unsupported device"}]}}), 1)
         self.assertEqual(unsupported["state"], "unsupported")
+        error_state = parse_smartctl_full(json.dumps({"smartctl": {"messages": [{"string": "Some SMART or other ATA command to the disk failed"}]}}), 2)
+        self.assertEqual(error_state["state"], "error")
+
+        # ATA error log revision is not an error count.
+        rev_only = parse_smartctl_full(json.dumps({
+            "smart_status": {"passed": True},
+            "ata_smart_error_log": {"summary": {"revision": 7}},
+        }), 0)
+        self.assertEqual(rev_only["error_log"]["count"], 0)
+        self.assertTrue(rev_only["error_log"]["supported"])
 
     def test_gpu_drm_parser_and_network_parsers(self):
         sys_root = self.root / "sys"
@@ -363,20 +430,76 @@ unused devices: <none>
         self.assertEqual(sockets[0]["process"], "demo")
 
         state_dir = self.root / "deploy-state"
-        sha = "a" * 40
-        tx = state_dir / "transactions" / sha
-        tx.mkdir(parents=True)
-        (tx / "result.json").write_text(json.dumps({"phase": "committed", "target": sha, "mode": "live", "rollbackAttempt": 0}), encoding="utf-8")
-        prev = "b" * 40
-        (state_dir / "last-good.json").write_text(json.dumps({"revision": prev, "generation": 3}), encoding="utf-8")
+        store = self.root / "store"
+        store.mkdir()
+        sha0, sha1, sha2 = "1" * 40, "2" * 40, "3" * 40
+        cand0, cand1, cand2 = store / "cand0", store / "cand1", store / "cand2"
+        for path in (cand0, cand1, cand2):
+            path.mkdir()
+
+        def write_tx(sha, doc, mtime):
+            tx = state_dir / "transactions" / sha
+            tx.mkdir(parents=True)
+            res = tx / "result.json"
+            res.write_text(json.dumps(doc), encoding="utf-8")
+            os.utime(res, (mtime, mtime))
+
+        write_tx(sha0, {
+            "phase": "committed", "target": sha0, "candidate": str(cand0),
+            "mode": "live", "rollbackAttempt": 0, "lastSuccessful": None,
+        }, 1000)
+        write_tx(sha1, {
+            "phase": "committed", "target": sha1, "candidate": str(cand1),
+            "previous": str(cand0), "previousDefault": str(cand0), "lastSuccessful": sha0,
+            "mode": "live", "rollbackAttempt": 0,
+        }, 2000)
+        write_tx(sha2, {
+            "phase": "rolled-back", "target": sha2, "candidate": str(cand2),
+            "previous": str(cand1), "previousDefault": str(cand1), "lastSuccessful": sha1,
+            "mode": "boot-confirmed", "rollbackAttempt": 1,
+        }, 3000)
+        (state_dir / "last-good.json").write_text(json.dumps({
+            "storePath": str(cand0), "revision": sha0, "generation": 3,
+        }), encoding="utf-8")
         repo = self.root / "repo"
         (repo / ".git/refs/nixos-deploy").mkdir(parents=True)
-        (repo / ".git/refs/nixos-deploy/last-successful").write_text(sha + "\n", encoding="utf-8")
-        dep = collect_deployment_state(state_dir, repo_dir=repo)
-        self.assertEqual(dep["commit"], sha)
-        self.assertEqual(dep["commit_source"], "transaction")
-        self.assertEqual(dep["last_successful_commit"], prev)
-        self.assertEqual(dep["sync_phase"], "committed")
+        (repo / ".git/refs/nixos-deploy/last-successful").write_text(sha1 + "\n", encoding="utf-8")
+
+        current = self.root / "current-system"
+        current.symlink_to(cand1)
+        gen_link = self.root / "system-7-link"
+        gen_link.symlink_to(cand1)
+        profile = self.root / "system"
+        profile.symlink_to(gen_link)
+        dep = collect_deployment_state(state_dir, profile_link=profile, current_system=current, repo_dir=repo)
+        self.assertEqual(dep["commit"], sha1)
+        self.assertTrue(dep["commit_verified"])
+        self.assertEqual(dep["commit_source"], "transaction-committed")
+        self.assertEqual(dep["git_ref_commit"], sha1)
+        self.assertEqual(dep["last_successful_commit"], sha1)
+        self.assertEqual(dep["last_good_commit"], sha0)
+        self.assertEqual(dep["sync_phase"], "rolled-back")
+        self.assertEqual(dep["generation"], 7)
+
+        # Manual switch back to the previous generation must map to its own commit.
+        current.unlink()
+        current.symlink_to(cand0)
+        gen_link.unlink()
+        gen_link.symlink_to(cand0)
+        dep_old = collect_deployment_state(state_dir, profile_link=profile, current_system=current, repo_dir=repo)
+        self.assertEqual(dep_old["commit"], sha0)
+        self.assertTrue(dep_old["commit_verified"])
+
+        # An unknown/manual closure must not be reported as the last-successful Git ref.
+        cand_unknown = store / "cand-manual"
+        cand_unknown.mkdir()
+        current.unlink()
+        current.symlink_to(cand_unknown)
+        dep_manual = collect_deployment_state(state_dir, profile_link=profile, current_system=current, repo_dir=repo)
+        self.assertIsNone(dep_manual["commit"])
+        self.assertFalse(dep_manual["commit_verified"])
+        self.assertEqual(dep_manual["git_ref_commit"], sha1)
+        self.assertEqual(dep_manual["last_successful_commit"], sha1)
 
         proxies = parse_mihomo_proxies({"proxies": {
             "PROXY": {"type": "Selector", "now": "aws-01-v4"},

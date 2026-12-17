@@ -348,12 +348,12 @@ export function adaptStorage(cur, inv, nowMs = Date.now()) {
     } : null;
     const tempThr = type === "hdd" ? THRESHOLDS.hddTemp : THRESHOLDS.ssdTemp;
     const levels = [];
-    if (smart && smart.passed === false) levels.push("crit");
-    if (smart && smart.state !== "sleeping" && smart.state !== "unavailable") {
+    if (smart && smart.state === "active") {
+      if (smart.passed === false) levels.push("crit");
       levels.push(levelLow(smart.lifeRemainingPct, THRESHOLDS.ssdLife));
       levels.push(levelHigh(smart.tempC, tempThr));
     }
-    const level = levels.includes("crit") ? "crit" : levels.includes("warn") ? "warn" : "ok";
+    const level = levels.includes("crit") ? "crit" : levels.includes("warn") ? "warn" : null;
     return {
       name,
       stableId: (d && d.id) || (smart && smart.stableId) || null,
@@ -542,12 +542,16 @@ export function adaptServices(svc, cur) {
       currentSystem: dep.current_system || null,
       commit: dep.commit || null,
       commitSource: dep.commit_source || null,
+      commitVerified: Boolean(dep.commit_verified),
+      gitRefCommit: dep.git_ref_commit || null,
       lastSuccessfulCommit: dep.last_successful_commit || null,
+      lastGoodCommit: dep.last_good_commit || null,
       syncPhase: dep.sync_phase || null,
       syncMode: dep.sync_mode || null,
       rollbackAttempt: num(dep.rollback_attempt),
       lastGood: dep.last_good || null,
       resultUpdatedAt: num(dep.result_updated_at),
+      defaultSystem: dep.default_system || null,
     } : null,
     certs: arr(acme.certs),
   };

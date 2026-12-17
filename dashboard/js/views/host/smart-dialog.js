@@ -38,8 +38,10 @@ function healthNode(disk) {
   const sm = disk.smart;
   if (!sm) return missing({ kind: "not_collected", note: "未采集" });
   if (sm.state === "sleeping") return missing({ kind: "unavailable", note: "休眠未唤醒" });
-  if (sm.state === "unavailable") return missing({ kind: "unavailable", note: "采集失败" });
+  if (sm.state === "open_failed") return missing({ kind: "unavailable", note: "设备打开失败" });
+  if (sm.state === "error" || sm.state === "unavailable") return missing({ kind: "unavailable", note: "采集失败" });
   if (sm.state === "unsupported") return missing({ kind: "unsupported", note: "设备不支持" });
+  if (sm.state !== "active") return missing({ kind: "unavailable", note: "状态未知" });
   if (sm.passed === true) return pill("ok", "健康", "check");
   if (sm.passed === false) return pill("crit", "异常", "triangle-alert");
   return missing({ kind: "unavailable", note: "健康未知" });

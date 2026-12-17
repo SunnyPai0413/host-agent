@@ -79,9 +79,10 @@ nix build .#dashboard --no-link
 
 `dashboard/js/core/gaps.js` 中原先列出的后端缺失项已全部实现并清理。以下限制属于设备/服务能力边界，界面会显示规范空状态而不是伪造数据：
 
-- **SATA SSD 厂商语义**：仅对已识别型号/厂商按对应属性语义转换寿命、主机写入量、NAND 写入量、备用块余量、擦写次数、不可纠正错误、CRC 错误与异常断电次数；未识别型号只保留 ATA 原始属性及标准化值，不强行推断寿命或写入量。
+- **SATA SSD 厂商/型号语义**：仅对明确匹配的具体型号系列（如 Samsung 750/840/850/860/870、Intel 320/710 与 SSDSC/对应零售 SATA 系列、Micron/Crucial、Kingston、SanDisk/WD、Toshiba/Kioxia、SK hynix）同时校验属性名称与单位后转换寿命、主机写入量、NAND 写入量、备用块余量、擦写次数、不可纠正错误、CRC 错误与异常断电次数；仅匹配厂商但无法确定系列/属性语义或单位时留空，只保留 ATA 原始属性及标准化值。
 - **HDD 氦气属性 22**：仅氦气盘或固件提供该属性时显示，否则显示「设备不支持 / 未报告」。
-- **SMART 历史最高温 / 错误日志**：依赖设备实际上报（例如部分 NVMe 不提供历史最高温或错误日志）；不支持时显示空状态。休眠、采集失败、设备不支持、健康未知与健康异常分别呈现，并保留最近有效数据及采集时间。
+- **SMART 状态与错误日志**：通过 `smartctl` JSON 消息区分休眠、设备打开失败、设备不支持与采集异常，不再单凭退出码位判定休眠；SMART 未采集、采集失败、设备不支持、健康未知与健康异常分别呈现，均不会显示为正常，并保留最近有效数据及采集时间。历史最高温与错误日志依赖设备实际上报；ATA 错误数量取日志 summary count（扩展表补充条目），NVMe 取 `num_err_log_entries`，不使用 revision 作为错误计数；不支持的设备显示空状态。
+- **GitOps Commit 对应关系**：当前运行 Commit 需与 `/run/current-system` 闭包及部署事务 `candidate`/`last-good`/`previous` 元数据匹配后才标记为已核对；回滚和手动切换历史 generation 按实际闭包映射，无法匹配的手动构建闭包不会冒用 `last-successful` 引用。
 - **GPU 指标**：依赖驱动 sysfs 或 `nvidia-smi` 暴露的字段；部分驱动不提供利用率、显存、功耗或频率时对应字段为空。Intel Arc 利用率在无 `gpu_busy_percent` 时通过 idle residency 差分估算。
 - **代理上游延迟**：仅通过实际代理服务支持的接口采集（当前适配 Mihomo external-controller 的真实代理链路延迟）；Hysteria2 Server traffic API 不提供延迟字段，因此不会用普通网络 ping 冒充代理链路延迟。
 - **虚拟机**：仅当主机存在 libvirt（`virsh`）或 Incus（`incus`）后端时采集；未检测到后端时显示空状态。homelab-infra 当前未声明此类虚拟化后端。

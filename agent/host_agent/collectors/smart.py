@@ -11,66 +11,105 @@ from .disk_identity import disk_identity
 
 HDD_ATTR_IDS = ("01", "05", "22", "187", "188", "193", "196", "197", "198", "199")
 
-SATA_VENDOR_RULES: Dict[str, Dict[str, Any]] = {
-    "samsung": {
-        "life": (177, "value"),
-        "host_writes": (241, 512),
-        "pe_cycles": (177, "raw"),
-        "spare": (180, "raw"),
-        "uncorrectable": (187, "raw"),
-        "crc": (199, "raw"),
-        "unsafe_shutdown": (174, "raw"),
-    },
-    "intel": {
-        "life": (233, "value"),
-        "host_writes": (241, 32 * 1024 * 1024),
-        "spare": (232, "value"),
-        "uncorrectable": (187, "raw"),
-        "crc": (199, "raw"),
-        "unsafe_shutdown": (174, "raw"),
-    },
-    "micron": {
-        "life": (202, "value"),
-        "host_writes": (241, 512),
-        "pe_cycles": (173, "raw"),
-        "spare": (180, "raw"),
-        "uncorrectable": (187, "raw"),
-        "crc": (199, "raw"),
-        "unsafe_shutdown": (174, "raw"),
-    },
-    "kingston": {
-        "life": (231, "value"),
-        "host_writes": (241, 512),
-        "spare": (180, "raw"),
-        "uncorrectable": (187, "raw"),
-        "crc": (199, "raw"),
-        "unsafe_shutdown": (174, "raw"),
-    },
-    "sandisk": {
-        "life": (230, "value"),
-        "host_writes": (241, 512),
-        "spare": (232, "value"),
-        "uncorrectable": (187, "raw"),
-        "crc": (199, "raw"),
-        "unsafe_shutdown": (174, "raw"),
-    },
-    "toshiba": {
-        "life": (169, "value"),
-        "host_writes": (241, 512),
-        "spare": (180, "raw"),
-        "uncorrectable": (187, "raw"),
-        "crc": (199, "raw"),
-        "unsafe_shutdown": (174, "raw"),
-    },
-    "hynix": {
-        "life": (231, "value"),
-        "host_writes": (241, 512),
-        "spare": (180, "raw"),
-        "uncorrectable": (187, "raw"),
-        "crc": (199, "raw"),
-        "unsafe_shutdown": (174, "raw"),
-    },
-}
+# Model-series specific SATA SSD attribute semantics. Each entry is matched by an explicit
+# model/series regex (smartmontools drivedb + vendor SMART documentation) and each field
+# additionally checks the attribute name, so an unknown firmware layout leaves the value null.
+SATA_MODEL_RULES: List[Tuple[re.Pattern, str, Dict[str, Dict[str, Any]]]] = [
+    (
+        re.compile(r"samsung\s+ssd\s+(?:750|840|850|860|870)\b", re.I),
+        "samsung_750_840_850_860_870",
+        {
+            "life": {"id": 177, "names": ("wear leveling",), "source": "value"},
+            "pe_cycles": {"id": 177, "names": ("wear leveling",), "source": "raw"},
+            "host_writes": {"id": 241, "names": ("total lbas written", "lbas written"), "source": "raw", "unit": 512},
+            "spare": {"id": 180, "names": ("unused rsvd blk", "unused reserved"), "source": "raw"},
+            "uncorrectable": {"id": 187, "names": ("reported uncorrect",), "source": "raw"},
+            "crc": {"id": 199, "names": ("udma crc", "crc error"), "source": "raw"},
+            "unsafe_shutdown": {"id": 174, "names": ("unexpected power loss", "unsafe shutdown"), "source": "raw"},
+        },
+    ),
+    (
+        re.compile(r"intel\s+ssdsa2", re.I),
+        "intel_320_710",
+        {
+            "life": {"id": 233, "names": ("media wearout",), "source": "value"},
+            "host_writes": {"id": 225, "names": ("host writes 32mib", "host writes"), "source": "raw", "unit": 32 * 1024 * 1024},
+            "spare": {"id": 232, "names": ("available reserved space", "reserved space"), "source": "value"},
+            "uncorrectable": {"id": 187, "names": ("reported uncorrect",), "source": "raw"},
+            "crc": {"id": 199, "names": ("udma crc", "crc error"), "source": "raw"},
+            "unsafe_shutdown": {"id": 174, "names": ("unexpected power loss", "unsafe shutdown"), "source": "raw"},
+        },
+    ),
+    (
+        re.compile(r"(?:intel\s+ssdsc|intel\s+ssd\s+(?:330|335|520|530|535|540s|545s|730|750))", re.I),
+        "intel_sata_ssdsc",
+        {
+            "life": {"id": 233, "names": ("media wearout",), "source": "value"},
+            "host_writes": {"id": 241, "names": ("host writes 32mib", "host writes"), "source": "raw", "unit": 32 * 1024 * 1024},
+            "spare": {"id": 232, "names": ("available reserved space", "reserved space"), "source": "value"},
+            "uncorrectable": {"id": 187, "names": ("reported uncorrect",), "source": "raw"},
+            "crc": {"id": 199, "names": ("udma crc", "crc error"), "source": "raw"},
+            "unsafe_shutdown": {"id": 174, "names": ("unexpected power loss", "unsafe shutdown"), "source": "raw"},
+        },
+    ),
+    (
+        re.compile(r"(?:crucial|micron).*(?:mx|bx|m500|m510|m550|m600|m500dc|m600dc|1100|1300|5100|5200|5300|5400|mtfd)", re.I),
+        "micron_crucial_sata",
+        {
+            "life": {"id": 202, "names": ("percent lifetime remain", "lifetime remain"), "source": "value"},
+            "pe_cycles": {"id": 173, "names": ("average block erase", "block erase count"), "source": "raw"},
+            "host_writes": {"id": 241, "names": ("total lbas written", "lbas written"), "source": "raw", "unit": 512},
+            "spare": {"id": 180, "names": ("unused rsvd blk", "unused reserved"), "source": "raw"},
+            "uncorrectable": {"id": 187, "names": ("reported uncorrect",), "source": "raw"},
+            "crc": {"id": 199, "names": ("udma crc", "crc error"), "source": "raw"},
+            "unsafe_shutdown": {"id": 174, "names": ("unexpected power loss", "unsafe shutdown"), "source": "raw"},
+        },
+    ),
+    (
+        re.compile(r"kingston\s+(?:sa400|suv400|uv400|uv500|skc600|sedc|sedc500|sedc450|sa2000|sq500|sv300|a400)", re.I),
+        "kingston_sata",
+        {
+            "life": {"id": 231, "names": ("ssd life left", "life left"), "source": "value"},
+            "host_writes": {"id": 241, "names": ("total lbas written", "lbas written"), "source": "raw", "unit": 512},
+            "spare": {"id": 180, "names": ("unused rsvd blk", "unused reserved"), "source": "raw"},
+            "uncorrectable": {"id": 187, "names": ("reported uncorrect",), "source": "raw"},
+            "crc": {"id": 199, "names": ("udma crc", "crc error"), "source": "raw"},
+            "unsafe_shutdown": {"id": 174, "names": ("unexpected power loss", "unsafe shutdown"), "source": "raw"},
+        },
+    ),
+    (
+        re.compile(r"(?:sandisk\s+(?:sdss|ultra|plus)|wdc\s+wds|wd\s+(?:blue|green|red)\s+sa)", re.I),
+        "sandisk_wd_sata",
+        {
+            "life": {"id": 230, "names": ("life curve status", "life curve"), "source": "value"},
+            "host_writes": {"id": 241, "names": ("total lbas written", "lbas written"), "source": "raw", "unit": 512},
+            "spare": {"id": 232, "names": ("available reserved space", "reserved space"), "source": "value"},
+            "uncorrectable": {"id": 187, "names": ("reported uncorrect",), "source": "raw"},
+            "crc": {"id": 199, "names": ("udma crc", "crc error"), "source": "raw"},
+            "unsafe_shutdown": {"id": 174, "names": ("unexpected power loss", "unsafe shutdown"), "source": "raw"},
+        },
+    ),
+    (
+        re.compile(r"(?:toshiba|kioxia)\s+(?:thns|q300|tr200|tl100|hk4|kb?g|ssd|exceria)", re.I),
+        "toshiba_kioxia_sata",
+        {
+            "life": {"id": 169, "names": ("remaining lifetime perc", "remaining lifetime"), "source": "value"},
+            "host_writes": {"id": 241, "names": ("total lbas written", "lbas written"), "source": "raw", "unit": 512},
+            "uncorrectable": {"id": 187, "names": ("reported uncorrect",), "source": "raw"},
+            "crc": {"id": 199, "names": ("udma crc", "crc error"), "source": "raw"},
+        },
+    ),
+    (
+        re.compile(r"(?:sk\s*hynix|hynix)\s+.*(?:s31|sl308|sc308|sc401|sc311|se401|gold|silver|p31|p41)", re.I),
+        "sk_hynix_sata",
+        {
+            "life": {"id": 231, "names": ("ssd life left", "life left"), "source": "value"},
+            "host_writes": {"id": 241, "names": ("total lbas written", "lbas written"), "source": "raw", "unit": 512},
+            "uncorrectable": {"id": 187, "names": ("reported uncorrect",), "source": "raw"},
+            "crc": {"id": 199, "names": ("udma crc", "crc error"), "source": "raw"},
+        },
+    ),
+]
 
 
 def _num(value: Any) -> Optional[float]:
@@ -157,60 +196,60 @@ def parse_ata_attributes(data: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
-def _find_attr_by_name(attrs: Dict[str, Dict[str, Any]], needles: Tuple[str, ...]) -> Optional[Dict[str, Any]]:
-    for attr in attrs.values():
-        name = str(attr.get("name") or "").lower()
-        if any(n in name for n in needles):
-            return attr
-    return None
+def _norm_attr_name(attr: Dict[str, Any]) -> str:
+    return str(attr.get("name") or "").lower().replace("_", " ")
 
 
-def _attr_source(attrs: Dict[str, Dict[str, Any]], aid: int, source: str) -> Optional[float]:
-    attr = attrs.get(f"{aid:02d}")
+def _rule_attr_value(attrs: Dict[str, Dict[str, Any]], spec: Dict[str, Any]) -> Optional[float]:
+    aid = spec.get("id")
+    attr = attrs.get(f"{int(aid):02d}") if aid is not None else None
     if not attr:
         return None
+    names = spec.get("names") or ()
+    if names and not any(name in _norm_attr_name(attr) for name in names):
+        return None
+    source = spec.get("source", "raw")
     if source == "value":
-        return _num(attr.get("value"))
-    return _num(attr.get("raw"))
+        value = _num(attr.get("value"))
+    elif source == "raw_string":
+        value = _num(_attr_raw_string(attr))
+    else:
+        value = _num(attr.get("raw"))
+    if value is None:
+        return None
+    unit = spec.get("unit")
+    if unit is not None:
+        value *= float(unit)
+    return value
 
 
-def _vendor_profile(model: str) -> Optional[str]:
-    m = (model or "").lower()
-    if "samsung" in m:
-        return "samsung"
-    if "intel" in m:
-        return "intel"
-    if "crucial" in m or "micron" in m:
-        return "micron"
-    if "kingston" in m:
-        return "kingston"
-    if "sandisk" in m or "western digital" in m or m.startswith("wds") or re.search(r"\bwd\b", m):
-        return "sandisk"
-    if "toshiba" in m or "kioxia" in m:
-        return "toshiba"
-    if "hynix" in m:
-        return "hynix"
+def _match_sata_model_rule(model: str) -> Optional[Tuple[str, Dict[str, Dict[str, Any]]]]:
+    text = (model or "").strip()
+    for pattern, profile, rule in SATA_MODEL_RULES:
+        if pattern.search(text):
+            return profile, rule
     return None
 
 
 def _bytes_from_named_attr(attrs: Dict[str, Dict[str, Any]], needles: Tuple[str, ...]) -> Optional[float]:
-    attr = _find_attr_by_name(attrs, needles)
-    if not attr:
+    for attr in attrs.values():
+        name = _norm_attr_name(attr)
+        if not any(n in name for n in needles):
+            continue
+        raw = _num(attr.get("raw"))
+        if raw is None:
+            continue
+        raw_str = str(attr.get("raw_string") or "").lower()
+        text = name + " " + raw_str
+        if "gib" in text:
+            return raw * (1024 ** 3)
+        if "32mib" in text or "32 mib" in text:
+            return raw * (32 * 1024 * 1024)
+        if "mib" in text:
+            return raw * (1024 ** 2)
+        if "lba" in text or "sector" in text:
+            return raw * 512.0
         return None
-    raw = _num(attr.get("raw"))
-    if raw is None:
-        return None
-    name = str(attr.get("name") or "").lower()
-    raw_str = str(attr.get("raw_string") or "").lower()
-    text = name + " " + raw_str
-    if "gib" in text:
-        return raw * (1024 ** 3)
-    if "32mib" in text or "32 mib" in text:
-        return raw * (32 * 1024 * 1024)
-    if "mib" in text:
-        return raw * (1024 ** 2)
-    if "lba" in text or "sector" in text:
-        return raw * 512.0
     return None
 
 
@@ -221,16 +260,67 @@ def _parse_minmax_temp(raw_string: str) -> Tuple[Optional[float], Optional[float
     return float(m.group(1)), float(m.group(2))
 
 
+def _normalize_error_entry(row: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(row, dict):
+        return None
+    status = row.get("status")
+    if isinstance(status, dict):
+        status_val = status.get("string") or status.get("value")
+    else:
+        status_val = status
+    return {
+        "error_number": row.get("error_number"),
+        "lifetime_hours": row.get("lifetime_hours"),
+        "status": status_val,
+        "message": row.get("message") or row.get("string") or row.get("type"),
+        "type": row.get("type"),
+        "completed": row.get("completed"),
+    }
+
+
 def _parse_error_log(data: Dict[str, Any]) -> Dict[str, Any]:
-    out: Dict[str, Any] = {"supported": False, "count": 0, "entries": []}
+    """Parse ATA/NVMe error logs; never use the log revision as an error count."""
     ata = data.get("ata_smart_error_log")
-    if isinstance(ata, dict):
-        summary = ata.get("summary") or {}
+    ata_ext = data.get("ata_smart_error_log_extended")
+    if not isinstance(ata_ext, dict) and isinstance(ata, dict):
+        ata_ext = ata.get("extended") if isinstance(ata.get("extended"), dict) else None
+    if isinstance(ata, dict) or isinstance(ata_ext, dict):
+        summary = ata.get("summary") if isinstance(ata, dict) and isinstance(ata.get("summary"), dict) else {}
         count = _int(summary.get("count"))
-        table = ((ata.get("extended") or {}).get("table")) or ata.get("table") or []
+        if count is None and isinstance(ata_ext, dict):
+            count = _int(ata_ext.get("count"))
+        table = None
+        for candidate in (
+            ata_ext.get("table") if isinstance(ata_ext, dict) else None,
+            ata.get("table") if isinstance(ata, dict) else None,
+            (ata.get("extended") or {}).get("table") if isinstance(ata, dict) and isinstance(ata.get("extended"), dict) else None,
+        ):
+            if isinstance(candidate, list) and candidate:
+                table = candidate
+                break
         entries = []
         if isinstance(table, list):
             for row in table[:20]:
+                norm = _normalize_error_entry(row)
+                if norm is not None:
+                    entries.append(norm)
+        if count is None:
+            count = len(entries)
+        return {"supported": True, "count": int(count), "entries": entries}
+
+    nvme_log = data.get("nvme_smart_health_information_log")
+    nvme_err = data.get("nvme_error_information_log")
+    if nvme_err is None:
+        nvme_err = data.get("nvme_error_log")
+    if nvme_err is not None or (isinstance(nvme_log, dict) and "num_err_log_entries" in nvme_log):
+        raw_entries = []
+        if isinstance(nvme_err, dict):
+            raw_entries = nvme_err.get("entries") or nvme_err.get("table") or []
+        elif isinstance(nvme_err, list):
+            raw_entries = nvme_err
+        entries = []
+        if isinstance(raw_entries, list):
+            for row in raw_entries[:20]:
                 if isinstance(row, dict):
                     entries.append({
                         "error_number": row.get("error_number"),
@@ -239,20 +329,17 @@ def _parse_error_log(data: Dict[str, Any]) -> Dict[str, Any]:
                         "message": row.get("message") or row.get("string"),
                         "type": row.get("type"),
                     })
+        count = _int(nvme_log.get("num_err_log_entries")) if isinstance(nvme_log, dict) else None
+        if count is None and isinstance(nvme_err, dict):
+            count = _int(nvme_err.get("count"))
         if count is None:
-            count = len(entries) if entries else (_int(summary.get("revision")) or 0)
-        out = {"supported": True, "count": int(count), "entries": entries}
-        return out
-    nvme = data.get("nvme_error_information_log")
-    if isinstance(nvme, dict):
-        entries = nvme.get("entries") if isinstance(nvme.get("entries"), list) else []
-        out = {"supported": True, "count": len(entries), "entries": entries[:20]}
-        return out
+            count = len(entries)
+        return {"supported": True, "count": int(count), "entries": entries}
+
     scsi = data.get("scsi_error_counter_log")
     if isinstance(scsi, dict):
-        out = {"supported": True, "count": 1 if scsi else 0, "entries": [scsi] if scsi else []}
-        return out
-    return out
+        return {"supported": True, "count": 1 if scsi else 0, "entries": [scsi] if scsi else []}
+    return {"supported": False, "count": 0, "entries": []}
 
 
 def _empty_parsed(state: str, error: Optional[str] = None) -> Dict[str, Any]:
@@ -284,56 +371,88 @@ def _empty_parsed(state: str, error: Optional[str] = None) -> Dict[str, Any]:
 
 
 def _parse_sata_vendor(attrs: Dict[str, Dict[str, Any]], model: str) -> Dict[str, Any]:
-    profile = _vendor_profile(model)
-    rule = SATA_VENDOR_RULES.get(profile or "", {})
-    life = host_writes = pe_cycles = spare = uncorrectable = crc = unsafe = None
-    if rule:
-        if "life" in rule:
-            aid, src = rule["life"]
-            life = _attr_source(attrs, aid, src)
-        if "host_writes" in rule:
-            aid, unit = rule["host_writes"]
-            raw = _attr_source(attrs, aid, "raw")
-            if raw is not None:
-                host_writes = raw * unit
-        if "pe_cycles" in rule:
-            aid, src = rule["pe_cycles"]
-            pe_cycles = _attr_source(attrs, aid, src)
-        if "spare" in rule:
-            aid, src = rule["spare"]
-            spare = _attr_source(attrs, aid, src)
-        if "uncorrectable" in rule:
-            aid, src = rule["uncorrectable"]
-            uncorrectable = _attr_source(attrs, aid, src)
-        if "crc" in rule:
-            aid, src = rule["crc"]
-            crc = _attr_source(attrs, aid, src)
-        if "unsafe_shutdown" in rule:
-            aid, src = rule["unsafe_shutdown"]
-            unsafe = _attr_source(attrs, aid, src)
-    nand = _bytes_from_named_attr(attrs, ("nand_writes", "total_nand_writes", "nand writes"))
-    # Fall back to explicit named attributes for the generic error counters only.
-    if crc is None:
-        a = _find_attr_by_name(attrs, ("crc_error", "udma_crc"))
-        crc = _num(a.get("raw")) if a else None
-    if uncorrectable is None:
-        a = _find_attr_by_name(attrs, ("reported_uncorrect", "uncorrectable_error"))
-        uncorrectable = _num(a.get("raw")) if a else None
-    if unsafe is None:
-        a = _find_attr_by_name(attrs, ("unexpected_power_loss", "power_loss", "unsafe_shutdown"))
-        unsafe = _num(a.get("raw")) if a else None
+    matched = _match_sata_model_rule(model)
+    profile = matched[0] if matched else None
+    rule = matched[1] if matched else {}
+    def value(field: str) -> Optional[float]:
+        spec = rule.get(field)
+        return _rule_attr_value(attrs, spec) if spec else None
+
+    nand = None
+    if matched:
+        nand = _bytes_from_named_attr(attrs, ("nand writes", "nand_writes", "total nand"))
     return {
         "vendor_profile": profile,
-        "vendor_supported": profile is not None,
-        "life_remaining_pct": life,
-        "host_writes_bytes": host_writes,
+        "vendor_supported": matched is not None,
+        "life_remaining_pct": value("life"),
+        "host_writes_bytes": value("host_writes"),
         "nand_writes_bytes": nand,
-        "available_spare": spare,
-        "pe_cycles": pe_cycles,
-        "uncorrectable_errors": uncorrectable,
-        "crc_errors": crc,
-        "unsafe_shutdowns": unsafe,
+        "available_spare": value("spare"),
+        "pe_cycles": value("pe_cycles"),
+        "uncorrectable_errors": value("uncorrectable"),
+        "crc_errors": value("crc"),
+        "unsafe_shutdowns": value("unsafe_shutdown"),
     }
+
+
+def _smart_messages(data: Dict[str, Any]) -> Tuple[str, str]:
+    msgs = (data.get("smartctl") or {}).get("messages") or []
+    parts: List[str] = []
+    if isinstance(msgs, list):
+        for item in msgs:
+            if isinstance(item, dict):
+                text = item.get("string")
+            else:
+                text = item
+            if text:
+                parts.append(str(text))
+    joined = " | ".join(parts)
+    return joined, joined.lower()
+
+
+def _classify_smart_state(data: Dict[str, Any], rc: int, msg_text: str, msg_lower: str) -> Tuple[str, Optional[str]]:
+    if rc == -1:
+        return "error", "smartctl invocation failed or timed out"
+    power_mode = str(data.get("power_mode") or "").lower()
+    if (
+        any(k in msg_lower for k in ("standby", "sleep mode", "sleeping", "device is in sleep"))
+        or power_mode in ("standby", "sleeping", "sleep")
+    ):
+        return "sleeping", None
+    open_failed = (
+        ("open device" in msg_lower and ("failed" in msg_lower or "error" in msg_lower))
+        or any(k in msg_lower for k in (
+            "no such device", "permission denied", "operation not permitted",
+            "input/output error", "cannot open", "failed to open", "device open failed",
+            "open failed",
+        ))
+    )
+    if open_failed:
+        return "open_failed", msg_text or "device open failed"
+    if any(k in msg_lower for k in (
+        "unknown usb bridge", "unsupported device", "device is not supported",
+        "not supported", "unsupported", "no support",
+    )):
+        return "unsupported", msg_text or "unsupported device"
+    if any(k in msg_lower for k in (
+        "smart command failed", "some smart or other ata command to the disk failed",
+        "checksum error", "smart data could not be read", "read smart data failed",
+        "command line did not parse",
+    )):
+        return "error", msg_text or f"smartctl error (exit status {rc})"
+    if rc & 1:
+        return "error", msg_text or f"smartctl command line error (exit status {rc})"
+    meaningful = bool(
+        data.get("smart_status")
+        or (data.get("ata_smart_attributes") or {}).get("table")
+        or isinstance(data.get("nvme_smart_health_information_log"), dict)
+        or data.get("model_name")
+    )
+    if meaningful:
+        return "active", None
+    if rc != 0:
+        return "error", msg_text or f"smartctl failed (exit status {rc})"
+    return "error", msg_text or "empty smartctl output"
 
 
 def parse_smartctl_json(
@@ -343,30 +462,22 @@ def parse_smartctl_json(
     model: Optional[str] = None,
     vendor: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Parse `smartctl -n standby -j -a` output while preserving device state."""
-    if rc != -1 and (rc & 2) != 0:
-        out = _empty_parsed("sleeping")
-        out["woken"] = False
-        out["model"] = model
-        return out
+    """Parse `smartctl -n standby -j -a` output using JSON messages, not rc bits alone."""
     try:
         data = json.loads(raw_json) if raw_json and raw_json.strip() else {}
     except ValueError:
-        return _empty_parsed("unavailable", "invalid smartctl JSON")
+        return _empty_parsed("error", "invalid smartctl JSON")
     if not isinstance(data, dict):
-        return _empty_parsed("unavailable", "invalid smartctl payload")
+        return _empty_parsed("error", "invalid smartctl payload")
 
-    messages = " ".join(
-        str(m.get("string", "")) for m in (data.get("smartctl", {}).get("messages") or []) if isinstance(m, dict)
-    ).lower()
-    if "unsupported" in messages or "unknown usb bridge" in messages or "device type: scsi" in messages and not data:
-        out = _empty_parsed("unsupported", messages or "unsupported device")
+    msg_text, msg_lower = _smart_messages(data)
+    state, error = _classify_smart_state(data, rc, msg_text, msg_lower)
+    if state != "active":
+        out = _empty_parsed(state, error)
         out["model"] = model or data.get("model_name")
+        out["serial"] = data.get("serial_number")
+        out["firmware"] = data.get("firmware_version")
         return out
-    if rc == -1:
-        return _empty_parsed("unavailable", "smartctl invocation failed")
-    if not data:
-        return _empty_parsed("unavailable", "empty smartctl output")
 
     model_name = data.get("model_name") or model
     serial = data.get("serial_number")
@@ -378,8 +489,6 @@ def parse_smartctl_json(
     if not isinstance(nvme_log, dict):
         nvme_log = None
     rotation_rate = _int(data.get("rotation_rate"))
-    if rotation_rate is None and attrs.get("09"):
-        rotation_rate = None
 
     if nvme_log is not None or (protocol and "nvme" in str(protocol).lower()) or (device_info.get("type") and "nvme" in str(device_info.get("type")).lower()):
         disk_type = "nvme"
@@ -387,7 +496,7 @@ def parse_smartctl_json(
         disk_type = "hdd"
     elif attrs:
         model_l = str(model_name or "").lower()
-        if "ssd" in model_l or any(k in model_l for k in ("samsung", "intel", "crucial", "kingston", "sandisk", "toshiba", "kioxia", "hynix")):
+        if "ssd" in model_l or any(k in model_l for k in ("samsung", "intel", "crucial", "micron", "kingston", "sandisk", "toshiba", "kioxia", "hynix", "wdc")):
             disk_type = "sata_ssd"
         elif rotation_rate == 0:
             disk_type = "sata_ssd"
@@ -424,10 +533,7 @@ def parse_smartctl_json(
     hdd = None
     if disk_type == "hdd" or attrs:
         hdd_attrs = {aid: _num(attrs[aid].get("raw")) if aid in attrs else None for aid in HDD_ATTR_IDS}
-        hdd = {
-            **hdd_attrs,
-            "rpm": rotation_rate,
-        }
+        hdd = {**hdd_attrs, "rpm": rotation_rate}
 
     sata = None
     ssd_life = None
@@ -554,7 +660,7 @@ class SmartCollector:
             if parsed.get("state") == "active":
                 if prev:
                     for key in (
-                        "passed", "temp_c", "max_temp_c", "power_on_hours", "power_cycle_count",
+                        "temp_c", "max_temp_c", "power_on_hours", "power_cycle_count",
                         "ssd_life_remaining_pct", "total_written_bytes", "smart_errors_raw",
                         "model", "serial", "firmware", "protocol", "rotation_rate",
                         "ata_attributes", "hdd", "sata", "nvme",

@@ -268,9 +268,9 @@ def collect_deployment_state(
     latest_tx: Optional[Dict[str, Any]] = None
     latest_tx_file: Optional[Path] = None
     blocked_count = 0
+    tx_records: List[Tuple[float, Path, Dict[str, Any]]] = []
     tx_dir = state_dir / "transactions"
     if tx_dir.is_dir():
-        results = []
         try:
             for item in tx_dir.iterdir():
                 if not item.is_dir():
@@ -279,35 +279,84 @@ def collect_deployment_state(
                     blocked_count += 1
                 res_file = item / "result.json"
                 if res_file.is_file():
-                    try:
-                        results.append((res_file.stat().st_mtime, res_file))
-                    except OSError:
-                        pass
-            if results:
-                results.sort(key=lambda x: x[0], reverse=True)
-                latest_tx_file = results[0][1]
-                latest_tx = json.loads(latest_tx_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+                    doc = _read_json_dict(res_file)
+                    if doc is not None:
+                        try:
+                            mtime = res_file.stat().st_mtime
+                        except OSError:
+                            mtime = 0.0
+                        tx_records.append((mtime, res_file, doc))
+            tx_records.sort(key=lambda x: x[0], reverse=True)
+            if tx_records:
+                latest_tx_file = tx_records[0][1]
+                latest_tx = tx_records[0][2]
+        except OSError:
             pass
     last_good_raw = _read_json_dict(state_dir / "last-good.json")
     last_good: Dict[str, Any] = last_good_raw or {}
+    pending_doc = _read_json_dict(state_dir / "pending.json") or {}
     git_ref = _read_git_ref(repo_dir, "nixos-deploy/last-successful")
+
+    def valid_sha(value: Any) -> Optional[str]:
+        if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value):
+            return value
+        return None
+
+    default_path = str(profile_link.resolve()) if profile_link.exists() else None
+    # Map store paths from actual deployment metadata to the commit that produced them.
+    path_commit: Dict[str, Tuple[str, str]] = {}
+
+    def source_priority(source: str) -> int:
+        if "committed" in source:
+            return 3
+        if source.startswith(("transaction", "pending")):
+            return 2
+        return 1
+
+    def add_mapping(store_path: Any, commit_sha: Any, source: str) -> None:
+        sha = valid_sha(commit_sha)
+        if not isinstance(store_path, str) or not store_path or not sha:
+            return
+        norm = str(Path(store_path))
+        prev = path_commit.get(norm)
+        priority = source_priority(source)
+        if prev is None or priority > source_priority(prev[1]):
+            path_commit[norm] = (sha, source)
+
+    all_records = [(doc, f"transaction-{doc.get('phase') or 'unknown'}") for _, _, doc in tx_records]
+    if pending_doc:
+        all_records.append((pending_doc, f"pending-{pending_doc.get('phase') or 'unknown'}"))
+    for doc, label in all_records:
+        target = valid_sha(doc.get("target"))
+        candidate = doc.get("candidate")
+        if candidate and target:
+            add_mapping(candidate, target, label if doc.get("phase") == "committed" else f"{label}-candidate")
+        last_success = valid_sha(doc.get("lastSuccessful"))
+        if last_success:
+            for key in ("previous", "previousDefault", "previousBooted"):
+                if doc.get(key):
+                    add_mapping(doc.get(key), last_success, "transaction-previous")
+    last_good_revision = valid_sha(last_good.get("revision"))
+    if last_good.get("storePath") and last_good_revision:
+        add_mapping(last_good.get("storePath"), last_good_revision, "last-good")
+
     commit = None
     commit_source = None
-    pending_doc = _read_json_dict(state_dir / "pending.json") or {}
-    if pending_doc.get("phase") == "committed" and isinstance(pending_doc.get("target"), str):
-        commit = pending_doc.get("target")
-        commit_source = "pending-committed"
-    elif isinstance(latest_tx, dict) and latest_tx.get("phase") == "committed" and isinstance(latest_tx.get("target"), str):
-        commit = latest_tx.get("target")
-        commit_source = "transaction"
-    elif git_ref:
-        commit = git_ref
-        commit_source = "last-successful-ref"
-    elif isinstance(last_good.get("revision"), str):
-        commit = last_good.get("revision")
-        commit_source = "last-good"
-    last_successful_commit = last_good.get("revision") if isinstance(last_good.get("revision"), str) else None
+    commit_verified = False
+    if cur_path and cur_path in path_commit:
+        commit, commit_source = path_commit[cur_path]
+        commit_verified = True
+
+    latest_committed_target = None
+    for _, _, doc in tx_records:
+        if doc.get("phase") == "committed" and valid_sha(doc.get("target")):
+            latest_committed_target = valid_sha(doc.get("target"))
+            break
+    if pending_doc.get("phase") == "committed" and valid_sha(pending_doc.get("target")):
+        latest_committed_target = valid_sha(pending_doc.get("target"))
+    git_ref_commit = valid_sha(git_ref)
+    last_successful_commit = git_ref_commit or latest_committed_target or last_good_revision
+    last_good_commit = last_good_revision
     sync_phase = pending_doc.get("phase") if pending_doc else (latest_tx.get("phase") if isinstance(latest_tx, dict) else None)
     sync_mode = pending_doc.get("mode") if pending_doc else (latest_tx.get("mode") if isinstance(latest_tx, dict) else None)
     rollback_attempt = pending_doc.get("rollbackAttempt")
@@ -344,6 +393,7 @@ def collect_deployment_state(
         "generation": generation,
         "current_system": cur_path,
         "booted_system": boot_path,
+        "default_system": default_path,
         "reboot_pending": bool(cur_path and boot_path and cur_path != boot_path),
         "status": status,
         "pending_phase": pending.get("phase") if pending else None,
@@ -353,7 +403,10 @@ def collect_deployment_state(
         "blocked_count": blocked_count,
         "commit": commit,
         "commit_source": commit_source,
+        "commit_verified": commit_verified,
+        "git_ref_commit": git_ref_commit,
         "last_successful_commit": last_successful_commit,
+        "last_good_commit": last_good_commit,
         "sync_phase": sync_phase,
         "sync_mode": sync_mode,
         "rollback_attempt": rollback_attempt,

@@ -70,14 +70,23 @@ function deploymentPanel(data, cur) {
       tile({ label: "部署状态", value: statusPill(dep.status), miss: { kind: "unavailable", note: "未上报" } }),
       tile({ label: "当前 generation", value: isNum(dep.generation) ? fmtInt(dep.generation) : null, miss: { kind: "unavailable", note: "未提供" } }),
       tile({
-        label: "当前部署 Commit",
-        value: dep.commit ? h("span", { class: "mono", title: dep.commit }, fmtShortHash(dep.commit, 12)) : null,
-        sub: dep.commitSource ? `来源：${dep.commitSource}` : null,
+        label: "当前运行 Commit（已核对）",
+        value: dep.commit && dep.commitVerified
+          ? h("span", { class: "mono", title: dep.commit }, fmtShortHash(dep.commit, 12))
+          : null,
+        sub: dep.commit && dep.commitVerified
+          ? `来源：${dep.commitSource || "transaction"}`
+          : "当前运行系统未匹配到 GitOps 部署记录",
+        miss: { kind: "unavailable", note: "当前运行系统未匹配到 GitOps 部署记录" },
+      }),
+      tile({
+        label: "最近成功部署 Commit",
+        value: dep.lastSuccessfulCommit ? h("span", { class: "mono", title: dep.lastSuccessfulCommit }, fmtShortHash(dep.lastSuccessfulCommit, 12)) : null,
         miss: { kind: "unavailable", note: "尚无成功部署记录" },
       }),
       tile({
-        label: "上一成功 Commit",
-        value: dep.lastSuccessfulCommit ? h("span", { class: "mono", title: dep.lastSuccessfulCommit }, fmtShortHash(dep.lastSuccessfulCommit, 12)) : null,
+        label: "上一历史成功 Commit",
+        value: dep.lastGoodCommit ? h("span", { class: "mono", title: dep.lastGoodCommit }, fmtShortHash(dep.lastGoodCommit, 12)) : null,
         miss: { kind: "unavailable", note: "尚无历史成功记录" },
       }),
       tile({
@@ -119,6 +128,11 @@ function deploymentPanel(data, cur) {
       tile({
         label: "当前系统路径",
         value: dep.currentSystem || null,
+        miss: { kind: "unavailable", note: "未提供" },
+      }),
+      tile({
+        label: "默认 profile 闭包",
+        value: dep.defaultSystem || null,
         miss: { kind: "unavailable", note: "未提供" },
       }),
     ));
