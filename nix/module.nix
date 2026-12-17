@@ -56,7 +56,7 @@ let
     // lib.optionalAttrs (config.virtualisation.incus.enable or false) {
       incus = "${pkgs.incus}/bin/incus";
     }
-    // lib.optionalAttrs ((config.hardware.nvidia.package or null) != null) {
+    // lib.optionalAttrs (config.hardware.nvidia.enabled or false) {
       "nvidia-smi" = "${config.hardware.nvidia.package}/bin/nvidia-smi";
     };
 

@@ -56,6 +56,11 @@ let
   iotCfg = evalModule {
     services.host-agent.monitoring.profiles = lib.mkForce [ "iot" ];
   };
+  nvidiaCfg = evalModule {
+    nixpkgs.config.allowUnfree = true;
+    services.xserver.videoDrivers = [ "nvidia" ];
+    hardware.nvidia.open = false;
+  };
   invalidGlobalPort = evalModule {
     networking.firewall.allowedTCPPorts = [ 8449 ];
   };
@@ -83,6 +88,8 @@ assert lib.elem 8449 okCfg.networking.firewall.interfaces.wg0.allowedTCPPorts;
 assert iotResolved.metrics."cpu.total_pct" == { intervalSec = 10; persistTier = "5m"; };
 assert okCfg.services.host-agent.monitoring.location == "test-location";
 assert okCfg.services.host-agent.monitoring.zone == "az1";
+assert okCfg.hardware.nvidia.enabled == false;
+assert nvidiaCfg.hardware.nvidia.enabled == true;
 {
   unit-and-module = pkgs.runCommand "host-agent-checks"
     {

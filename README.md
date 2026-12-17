@@ -83,7 +83,7 @@ nix build .#dashboard --no-link
 - **HDD 氦气属性 22**：仅氦气盘或固件提供该属性时显示，否则显示「设备不支持 / 未报告」。
 - **SMART 状态与错误日志**：通过 `smartctl` JSON 消息区分休眠、设备打开失败、设备不支持与采集异常，不再单凭退出码位判定休眠；SMART 未采集、采集失败、设备不支持、健康未知与健康异常分别呈现，均不会显示为正常，并保留最近有效数据及采集时间。历史最高温与错误日志依赖设备实际上报；ATA 错误数量取日志 summary count（扩展表补充条目），NVMe 取 `num_err_log_entries`，不使用 revision 作为错误计数；不支持的设备显示空状态。
 - **GitOps Commit 对应关系**：当前运行 Commit 需与 `/run/current-system` 闭包及部署事务 `candidate`/`last-good`/`previous` 元数据匹配后才标记为已核对；回滚和手动切换历史 generation 按实际闭包映射，无法匹配的手动构建闭包不会冒用 `last-successful` 引用。
-- **GPU 指标**：依赖驱动 sysfs 或 `nvidia-smi` 暴露的字段；部分驱动不提供利用率、显存、功耗或频率时对应字段为空。Intel Arc 利用率在无 `gpu_busy_percent` 时通过 idle residency 差分估算。
+- **GPU 指标**：依赖驱动 sysfs 或 `nvidia-smi` 暴露的字段；部分驱动不提供利用率、显存、功耗或频率时对应字段为空。Intel Arc 利用率在无 `gpu_busy_percent` 时通过 idle residency 差分估算。NixOS 模块仅在 `hardware.nvidia.enabled = true`（`services.xserver.videoDrivers` 启用 `nvidia` 或启用 datacenter 驱动）时注入 `nvidia-smi` 工具路径；未启用 NVIDIA 驱动的主机不引入非自由驱动依赖，仍保留通用 NVIDIA 采集器及 Intel/AMD DRM 采集逻辑。
 - **代理上游延迟**：仅通过实际代理服务支持的接口采集（当前适配 Mihomo external-controller 的真实代理链路延迟）；Hysteria2 Server traffic API 不提供延迟字段，因此不会用普通网络 ping 冒充代理链路延迟。
 - **虚拟机**：仅当主机存在 libvirt（`virsh`）或 Incus（`incus`）后端时采集；未检测到后端时显示空状态。homelab-infra 当前未声明此类虚拟化后端。
 - **主机在线历史**：由当前浏览器实际连接观测记录在 localStorage 中，只覆盖面板打开且执行刷新时的观测；关闭页面或无观测时段保持未知，不等同于离线。
