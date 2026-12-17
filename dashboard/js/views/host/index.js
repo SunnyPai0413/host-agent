@@ -6,7 +6,7 @@ import {
 import { adaptHostModel, adaptInfo } from "../../core/adapt.js";
 import { h, replace } from "../../core/dom.js";
 import {
-  fmtAgo, fmtBytes, fmtDateTime, fmtDuration, fmtInt, fmtNum, isNum,
+  fmtAgo, fmtBytes, fmtDateTime, fmtDuration, fmtInt, fmtNum, fmtShortHash, isNum,
 } from "../../core/format.js";
 import { queryHistory, rangeOf } from "../../core/history.js";
 import { on, state } from "../../core/store.js";
@@ -161,12 +161,12 @@ export function mountHostDetail(root, ctx) {
     const head = h("div", { class: "hero-head" }, title, badges);
 
     const osParts = [];
+    if (info.os.version) osParts.push(info.os.version);
     if (info.os.kernel) osParts.push(`Linux ${info.os.kernel}`);
     if (info.os.arch) osParts.push(info.os.arch);
     if (info.os.virtualization) osParts.push(info.os.virtualization);
     const osNode = h("span", null,
-      osParts.length ? osParts.join(" · ") : missing({ kind: "not_collected", note: "内核 / 架构未采集" }),
-      h("span", { class: "na-note not_collected" }, "完整发行版版本尚未采集 (host.os_version)"),
+      osParts.length ? osParts.join(" · ") : missing({ kind: "unavailable", note: "操作系统信息不可用" }),
     );
 
     const cpuParts = [];
@@ -185,26 +185,22 @@ export function mountHostDetail(root, ctx) {
       || isNum(cur.desktop?.gpu_temp_c);
     let gpuNode = null;
     if (hasGpu) {
-      const cards = info.gpus.map((g) => [g.card, [g.vendorId, g.deviceId].filter(Boolean).join(":")].filter(Boolean).join(" "));
-      gpuNode = h("span", null,
-        cards.length ? cards.join(" · ") : "GPU",
-        h("span", { class: "na-note not_collected" }, "GPU 型号名称尚未采集 (host.gpu_model)"),
-      );
+      const cards = info.gpus.map((g) => g.name || [g.card, [g.vendorId, g.deviceId].filter(Boolean).join(":")].filter(Boolean).join(" ") || "GPU");
+      gpuNode = h("span", null, cards.length ? cards.join(" · ") : "GPU");
     }
 
-    const deployNode = info.deployGeneration !== null || info.deployStatus
-      ? h("span", null,
-        info.deployGeneration !== null ? `generation ${fmtInt(info.deployGeneration)}` : "",
-        info.deployStatus ? ` · ${info.deployStatus}` : "",
-      )
-      : null;
+    const deployParts = [];
+    if (info.deployGeneration !== null) deployParts.push(`generation ${fmtInt(info.deployGeneration)}`);
+    if (info.deployStatus) deployParts.push(info.deployStatus);
+    if (info.deployCommit) deployParts.push(fmtShortHash(info.deployCommit, 12));
+    const deployNode = deployParts.length ? h("span", { title: info.deployCommit || "" }, deployParts.join(" · ")) : null;
 
     const collectedNode = info.collectedAt
       ? h("span", null, `${fmtDateTime(info.collectedAt)}`, h("span", { class: "na-note" }, fmtAgo(info.collectedAt)))
       : null;
 
     const meta = h("div", { class: "hero-meta" },
-      heroItem("map-pin", "位置 / 可用区", info.zone || missing({ kind: "not_collected", gap: "host.location", note: "未配置位置" })),
+      heroItem("map-pin", "位置 / 可用区", info.location || info.zone || missing({ kind: "unavailable", note: "未配置位置" })),
       heroItem("layers", "主机角色", model.roles.length ? h("span", { class: "row wrap" }, ...model.roles.map(roleChip)) : chip("common")),
       heroItem("monitor", "操作系统", osNode),
       heroItem("cpu", "CPU", cpuNode),

@@ -1,4 +1,4 @@
-# Storage 角色专项策略：NAS 及具备存储池的网关共用，SMART 绝不主动唤醒休眠机械硬盘。
+# Storage 角色专项策略：NAS 及具备存储池的网关共用；SMART 由公共硬件采集器负责且不唤醒休眠磁盘。
 {
   name = "storage";
   mode = "enhance";
@@ -18,11 +18,6 @@
     "zfs.arc_hit_pct" = { intervalSec = 30; persistTier = "5m"; };
     "zfs.pool_used_bytes" = { intervalSec = 300; persistTier = "1h"; };
     "zfs.pool_used_pct" = { intervalSec = 300; persistTier = "1h"; };
-    "disk.temp_c" = { intervalSec = 1800; persistTier = "1h"; };
-    "disk.smart_errors" = { intervalSec = 1800; persistTier = "1d"; };
-    "disk.ssd_life_remaining_pct" = { intervalSec = 86400; persistTier = "1d"; };
-    "disk.total_written_bytes" = { intervalSec = 86400; persistTier = "1d"; };
-    "disk.power_on_hours" = { intervalSec = 86400; persistTier = "1d"; };
   };
   collectors = {
     storage = { enable = true; };

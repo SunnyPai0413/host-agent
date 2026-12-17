@@ -43,6 +43,9 @@ profiles = ["common"]
 host_class = "bare-metal"
 # Set parent_host = "" when there is no parent host.
 parent_host = ""
+# Optional declarative location / availability zone (empty string = not configured).
+location = ""
+zone = ""
 public_egress_interfaces = []
 ignored_total_net_prefixes = ["tailscale", "wg"]
 storage_dir = "/var/lib/host-agent"
@@ -65,6 +68,7 @@ watched_units = []
 # multi_wan_status_file = "/run/multi-wan/status.json"
 # mosdns_metrics_url = "http://127.0.0.1:9153/metrics"
 # caddy_metrics_url = "http://127.0.0.1:2019/metrics"
+# mihomo_api_url = "http://127.0.0.1:9090"
 # kea_lease_dir = "/var/lib/kea/leases"
 # acme_dir = "/var/lib/acme"
 proxy_tcp_ports = []
@@ -78,6 +82,7 @@ device_paths = []
 enable = false
 state_dir = "/var/lib/nixos-deploy"
 profile_link = "/nix/var/nix/profiles/system"
+repo_dir = "/root/homelab-infra"
 
 # Optional Hysteria2 stats endpoint:
 # [agent.monitoring.integrations.hysteria2_stats]
@@ -90,9 +95,16 @@ profile_link = "/nix/var/nix/profiles/system"
 # unit = "rsync-mirror.service"
 # log_file = "/var/log/rsync-mirror.log"
 
-# Optional tool path overrides:
+# Optional tool path overrides (NixOS module fills these automatically):
 # [agent.monitoring.tool_paths]
 # systemctl = "/run/current-system/sw/bin/systemctl"
+# ip = "/run/current-system/sw/bin/ip"
+# smartctl = "/run/current-system/sw/bin/smartctl"
+# lspci = "/run/current-system/sw/bin/lspci"
+# tailscale = "/run/current-system/sw/bin/tailscale"
+# wg = "/run/current-system/sw/bin/wg"
+# virsh = "/run/current-system/sw/bin/virsh"
+# nvidia-smi = "/run/current-system/sw/bin/nvidia-smi"
 
 # ---------------------------------------------------------------------------
 # Dashboard (`dashboard/serve.py`)

@@ -1,10 +1,12 @@
 """Compute role collector: Nix build tasks/resources and accurate Nix Store SQLite narSize."""
 
+import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from ..base import CollectorContext, TickSnapshot, read_text_safe
 
@@ -131,5 +133,93 @@ class ComputeCollector:
             ctx.record_metric("nix.store_bytes", float(store_bytes), now)
         ctx.patch_current("compute", {
             "nix_store_bytes": store_bytes,
+            "ts": int(now),
+        })
+
+
+def parse_virsh_dominfo(text: str) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for line in (text or "").splitlines():
+        if ":" not in line:
+            continue
+        k, v = [p.strip() for p in line.split(":", 1)]
+        if k == "State":
+            out["state"] = v
+        elif k == "CPU(s)":
+            try:
+                out["vcpu"] = int(v)
+            except ValueError:
+                pass
+        elif k in ("Max memory", "Used memory"):
+            m = re.match(r"^(\d+)", v)
+            if m:
+                out["memory_bytes" if k == "Max memory" else "memory_used_bytes"] = int(m.group(1)) * 1024
+    return out
+
+
+def parse_incus_list(data: Any) -> List[Dict[str, Any]]:
+    vms: List[Dict[str, Any]] = []
+    if not isinstance(data, list):
+        return vms
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if not name:
+            continue
+        state = item.get("status") or (item.get("state") or {}).get("status") or "unknown"
+        st = item.get("state") or {}
+        cpu = st.get("cpu") or {}
+        mem = st.get("memory") or {}
+        vms.append({
+            "name": name,
+            "state": state,
+            "vcpu": cpu.get("number") if isinstance(cpu, dict) else None,
+            "memory_bytes": mem.get("usage") if isinstance(mem, dict) else None,
+            "memory_peak_bytes": mem.get("usage_peak") if isinstance(mem, dict) else None,
+            "backend": "incus",
+        })
+    return vms
+
+
+class ComputeVmCollector:
+    """Read-only VM inventory for libvirt or Incus when the backend is present."""
+
+    def collect(self, ctx: CollectorContext) -> None:
+        now = time.time()
+        backend = None
+        vms: List[Dict[str, Any]] = []
+        virsh = ctx.tool("virsh")
+        if virsh:
+            rc, out, _ = run_readonly_cmd([virsh, "list", "--all", "--name"], timeout=4.0)
+            if rc == 0:
+                backend = "libvirt"
+                for name in [l.strip() for l in out.splitlines() if l.strip()]:
+                    rc_i, info, _ = run_readonly_cmd([virsh, "dominfo", name], timeout=3.0)
+                    parsed = parse_virsh_dominfo(info) if rc_i == 0 else {}
+                    vms.append({
+                        "name": name,
+                        "state": parsed.get("state") or "unknown",
+                        "vcpu": parsed.get("vcpu"),
+                        "memory_bytes": parsed.get("memory_bytes"),
+                        "memory_used_bytes": parsed.get("memory_used_bytes"),
+                        "backend": "libvirt",
+                    })
+        if backend is None:
+            incus = ctx.tool("incus")
+            if incus:
+                rc, out, _ = run_readonly_cmd([incus, "list", "--format", "json"], timeout=4.0)
+                if rc == 0 and out.strip():
+                    try:
+                        data = json.loads(out)
+                    except ValueError:
+                        data = None
+                    if isinstance(data, list):
+                        backend = "incus"
+                        vms = parse_incus_list(data)
+        ctx.patch_current("compute", {
+            "vms": vms,
+            "vms_backend": backend,
+            "vms_available": backend is not None,
             "ts": int(now),
         })

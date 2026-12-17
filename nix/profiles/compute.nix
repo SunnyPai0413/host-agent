@@ -20,5 +20,6 @@
   };
   collectors = {
     compute = { enable = true; };
+    compute_vms = { enable = true; intervalSec = 60; };
   };
 }

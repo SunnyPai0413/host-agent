@@ -28,6 +28,7 @@ STATIC_ALLOWED_FILES = frozenset({
     "/js/core/format.js",
     "/js/core/gaps.js",
     "/js/core/history.js",
+    "/js/core/observations.js",
     "/js/core/router.js",
     "/js/core/status.js",
     "/js/core/store.js",

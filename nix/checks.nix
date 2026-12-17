@@ -42,6 +42,8 @@ let
             monitoring = {
               profiles = [ "gateway" "storage" ];
               hostClass = "bare-metal";
+              location = "test-location";
+              zone = "az1";
             };
           };
         }
@@ -79,6 +81,8 @@ assert !(valid invalidDcgNoBin);
 assert okCfg.systemd.services.host-agent.serviceConfig.StateDirectory == "host-agent";
 assert lib.elem 8449 okCfg.networking.firewall.interfaces.wg0.allowedTCPPorts;
 assert iotResolved.metrics."cpu.total_pct" == { intervalSec = 10; persistTier = "5m"; };
+assert okCfg.services.host-agent.monitoring.location == "test-location";
+assert okCfg.services.host-agent.monitoring.zone == "az1";
 {
   unit-and-module = pkgs.runCommand "host-agent-checks"
     {

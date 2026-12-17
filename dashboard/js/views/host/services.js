@@ -56,10 +56,9 @@ function servicesTable(data) {
           h("td", { class: "r num" }, isNum(u.restarts) ? fmtInt(u.restarts) : missing({ note: false })),
           h("td", { class: "r num" }, isNum(u.exitCode) ? fmtInt(u.exitCode) : missing({ note: false })),
           h("td", null, resourceCell(u)),
-          h("td", null, missing({ note: false })),
+          h("td", { class: "mono small" }, u.listenPorts.length ? u.listenPorts.join(", ") : missing({ note: false })),
         ))),
       )),
-    h("div", { class: "section-note" }, "监听端口列：", missing({ kind: "not_collected", gap: "svc.ports" })),
   );
 }
 
@@ -69,7 +68,25 @@ function deploymentPanel(data, cur) {
   if (dep) {
     children.push(tiles(
       tile({ label: "部署状态", value: statusPill(dep.status), miss: { kind: "unavailable", note: "未上报" } }),
-      tile({ label: "当前 generation", value: isNum(dep.generation) ? fmtInt(dep.generation) : null, miss: { kind: "not_collected", note: "未采集" } }),
+      tile({ label: "当前 generation", value: isNum(dep.generation) ? fmtInt(dep.generation) : null, miss: { kind: "unavailable", note: "未提供" } }),
+      tile({
+        label: "当前部署 Commit",
+        value: dep.commit ? h("span", { class: "mono", title: dep.commit }, fmtShortHash(dep.commit, 12)) : null,
+        sub: dep.commitSource ? `来源：${dep.commitSource}` : null,
+        miss: { kind: "unavailable", note: "尚无成功部署记录" },
+      }),
+      tile({
+        label: "上一成功 Commit",
+        value: dep.lastSuccessfulCommit ? h("span", { class: "mono", title: dep.lastSuccessfulCommit }, fmtShortHash(dep.lastSuccessfulCommit, 12)) : null,
+        miss: { kind: "unavailable", note: "尚无历史成功记录" },
+      }),
+      tile({
+        label: "同步阶段 / 模式",
+        value: dep.syncPhase || dep.syncMode
+          ? [dep.syncPhase, dep.syncMode].filter(Boolean).join(" · ")
+          : null,
+        miss: { kind: "unavailable", note: "无事务记录" },
+      }),
       tile({
         label: "reboot_pending",
         value: dep.rebootPending ? pill("warn", "需要重启") : pill("ok", "无需重启"),
@@ -94,7 +111,11 @@ function deploymentPanel(data, cur) {
         level: isNum(dep.blockedCount) && dep.blockedCount > 0 ? "warn" : null,
         miss: { kind: "unavailable", note: "未提供" },
       }),
-      tile({ label: "当前部署 Commit", value: null, miss: { kind: "not_collected", gap: "host.deploy_commit" } }),
+      tile({
+        label: "rollbackAttempt",
+        value: isNum(dep.rollbackAttempt) ? fmtInt(dep.rollbackAttempt) : null,
+        miss: { kind: "unavailable", note: "未提供" },
+      }),
       tile({
         label: "当前系统路径",
         value: dep.currentSystem || null,
@@ -128,6 +149,28 @@ function deploymentPanel(data, cur) {
     ));
   }
   return panel("GitOps / NixOS 部署状态", { iconName: "git-branch" }, ...children);
+}
+
+function socketsPanel(data) {
+  const sockets = data.listeningSockets || [];
+  if (!sockets.length) return panel("监听 Socket", { iconName: "network" }, emptyBlock("未采集到监听 Socket"));
+  return panel("监听 Socket", { iconName: "network", sub: `${sockets.length} 个` },
+    h("div", { class: "table-wrap glass-inset" },
+      h("table", { class: "table" },
+        h("thead", null, h("tr", null,
+          h("th", null, "协议"), h("th", null, "监听地址"), h("th", { class: "r" }, "端口"),
+          h("th", null, "systemd 服务"), h("th", null, "进程"),
+        )),
+        h("tbody", null, ...sockets.map((s) => h(
+          "tr", null,
+          h("td", { class: "mono small" }, s.protocol || "—"),
+          h("td", { class: "mono small" }, s.address || "—"),
+          h("td", { class: "r num" }, isNum(s.port) ? String(s.port) : "—"),
+          h("td", { class: "mono small" }, s.unit || "—"),
+          h("td", null, h("div", { class: "small" }, s.process || "—"), h("div", { class: "mono small muted" }, s.cmdline || "")),
+        ))),
+      )),
+  );
 }
 
 export function mount(container, hostCtx) {
@@ -190,7 +233,7 @@ export function mount(container, hostCtx) {
       servicesTable(data),
     );
 
-    const panels = [servicesPanel, deploymentPanel(data, cur)];
+    const panels = [servicesPanel, socketsPanel(data), deploymentPanel(data, cur)];
     keepScroll(() => replace(live, ...panels));
 
     if (model.dcgEnabled && node) {

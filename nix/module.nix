@@ -25,16 +25,15 @@ let
       systemctl = "${config.systemd.package}/bin/systemctl";
       "systemd-detect-virt" = "${config.systemd.package}/bin/systemd-detect-virt";
       openssl = "${pkgs.openssl.bin}/bin/openssl";
+      lspci = "${pkgs.pciutils}/bin/lspci";
+      ip = "${pkgs.iproute2}/bin/ip";
+      smartctl = "${pkgs.smartmontools}/bin/smartctl";
     }
     // lib.optionalAttrs (mcfg.hostClass == "bare-metal" || mcfg.hostClass == "workstation") {
-      lspci = "${pkgs.pciutils}/bin/lspci";
       dmidecode = "${pkgs.dmidecode}/bin/dmidecode";
     }
     // lib.optionalAttrs (hasRole "gateway") {
       ethtool = "${pkgs.ethtool}/bin/ethtool";
-    }
-    // lib.optionalAttrs (hasRole "storage") {
-      smartctl = "${pkgs.smartmontools}/bin/smartctl";
     }
     // lib.optionalAttrs (hasRole "storage" && integ.zfs) {
       zpool = "${config.boot.zfs.package}/bin/zpool";
@@ -44,7 +43,33 @@ let
     }
     // lib.optionalAttrs integ.cups {
       lpstat = "${pkgs.cups}/bin/lpstat";
+    }
+    // lib.optionalAttrs (config.services.tailscale.enable or false) {
+      tailscale = "${config.services.tailscale.package}/bin/tailscale";
+    }
+    // lib.optionalAttrs ((config.networking.wireguard.interfaces or { }) != { }) {
+      wg = "${pkgs.wireguard-tools}/bin/wg";
+    }
+    // lib.optionalAttrs (config.virtualisation.libvirtd.enable or false) {
+      virsh = "${pkgs.libvirt}/bin/virsh";
+    }
+    // lib.optionalAttrs (config.virtualisation.incus.enable or false) {
+      incus = "${pkgs.incus}/bin/incus";
+    }
+    // lib.optionalAttrs ((config.hardware.nvidia.package or null) != null) {
+      "nvidia-smi" = "${config.hardware.nvidia.package}/bin/nvidia-smi";
     };
+
+  mihomoApiUrl =
+    if integ.mihomoApiUrl != null then
+      integ.mihomoApiUrl
+    else if
+      (config.services ? mihomo && (config.services.mihomo.enable or false))
+      || (config.systemd.services ? mihomo)
+    then
+      "http://127.0.0.1:9090"
+    else
+      null;
 
   integrationsPayload = {
     multi_wan_status_file = integ.multiWanStatusFile;
@@ -65,6 +90,7 @@ let
       enable = integ.nixosDeploy.enable;
       state_dir = integ.nixosDeploy.stateDir;
       profile_link = integ.nixosDeploy.profileLink;
+      repo_dir = integ.nixosDeploy.repoDir;
     };
     rsync_mirrors = map (m: {
       name = m.name;
@@ -72,6 +98,7 @@ let
       log_file = m.logFile;
     }) integ.rsyncMirrors;
     device_paths = integ.devicePaths;
+    mihomo_api_url = mihomoApiUrl;
   };
 
   configData = {
@@ -103,6 +130,8 @@ let
       profiles = resolved.profiles;
       host_class = mcfg.hostClass;
       parent_host = mcfg.parentHost;
+      location = mcfg.location;
+      zone = mcfg.zone;
       public_egress_interfaces = mcfg.publicEgressInterfaces;
       ignored_total_net_prefixes = mcfg.ignoredTotalNetPrefixes;
       storage_dir = mcfg.storageDir;
@@ -247,6 +276,16 @@ in
         type = lib.types.nullOr lib.types.nonEmptyStr;
         default = null;
       };
+      location = lib.mkOption {
+        type = lib.types.nullOr lib.types.nonEmptyStr;
+        default = null;
+        description = "Declarative physical location reported by the agent.";
+      };
+      zone = lib.mkOption {
+        type = lib.types.nullOr lib.types.nonEmptyStr;
+        default = null;
+        description = "Declarative availability zone reported by the agent.";
+      };
       publicEgressInterfaces = lib.mkOption {
         type = lib.types.listOf lib.types.nonEmptyStr;
         default = [ ];
@@ -305,6 +344,12 @@ in
           enable = lib.mkEnableOption "Read-only NixOS deployment state tracking";
           stateDir = lib.mkOption { type = lib.types.str; default = "/var/lib/nixos-deploy"; };
           profileLink = lib.mkOption { type = lib.types.str; default = "/nix/var/nix/profiles/system"; };
+          repoDir = lib.mkOption { type = lib.types.str; default = "/root/homelab-infra"; };
+        };
+        mihomoApiUrl = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Optional Mihomo external-controller URL for real proxy-chain upstream delay.";
         };
         rsyncMirrors = lib.mkOption {
           type = lib.types.listOf (

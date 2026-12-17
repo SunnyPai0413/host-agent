@@ -297,10 +297,9 @@ class GatewayCollector:
         now = time.time()
         mono = time.monotonic()
         dns_info = self._collect_mosdns(ctx, now, mono)
-        mirror_info = self._collect_mirrors(ctx, now)
+        # Mirror sync is collected by the Storage role (StorageCollector.collect_mirrors).
         ctx.patch_current("gateway", {
             "dns": dns_info,
-            "mirrors": mirror_info,
             "ts": int(now),
         })
 

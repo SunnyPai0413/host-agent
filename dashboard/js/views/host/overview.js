@@ -6,7 +6,8 @@ import {
   bucketCells, bidirChart, lineChart, timelineChart,
 } from "../../ui/charts.js";
 import { hasAnyValue, pickSeries, rangeOf, stepOf } from "../../core/history.js";
-import { missing, panel } from "../../ui/components.js";
+import { getObservations } from "../../core/observations.js";
+import { panel } from "../../ui/components.js";
 
 function chartPanel(title, iconName, sub) {
   const host = h("div", { class: "chart-host" });
@@ -34,7 +35,7 @@ export function mount(container, hostCtx) {
 
   const coverageHost = h("div", { class: "chart-host" });
   const coverageNote = h("div", { class: "section-note" },
-    missing({ kind: "not_collected", gap: "history.online", note: "主机在线状态历史尚未采集；以下时间线仅反映采集数据覆盖，采集间断不等同于主机离线。" }));
+    "主机在线状态来自当前浏览器实际连接观测（localStorage），未观测时段保持未知；采集间断不等同于主机离线。");
   const coveragePanel = panel("主机在线 / 采集覆盖时间线", { iconName: "activity", className: "chart-panel span-2" }, coverageHost, coverageNote);
 
   const serviceHost = h("div", { class: "chart-host" });
@@ -61,6 +62,16 @@ export function mount(container, hostCtx) {
     const step = stepOf(payload);
 
     const rows = [];
+    const obs = getObservations(hostCtx.hostname).filter((o) => o.ts >= t0 && o.ts <= t1);
+    if (obs.length) {
+      const obsTs = obs.map((o) => o.ts);
+      const obsStates = obs.map((o) => (o.ok ? "ok" : "bad"));
+      const deltas = [];
+      for (let i = 1; i < obsTs.length; i += 1) if (obsTs[i] > obsTs[i - 1]) deltas.push(obsTs[i] - obsTs[i - 1]);
+      deltas.sort((a, b) => a - b);
+      const obsStep = deltas.length ? deltas[Math.floor(deltas.length / 2)] : 60;
+      rows.push({ label: "Dashboard 在线观测", cells: bucketCells(obsTs, obsStates, obsStep, t0, t1) });
+    }
     for (const [metric, label] of [
       ["cpu.total_pct", "CPU 采集"],
       ["mem.used_pct", "内存采集"],
@@ -190,7 +201,7 @@ export function mount(container, hostCtx) {
       const tempSeries = [
         ...pickSeries(payload, "temp.cpu_c", "avg").map((s) => ({ ...s, label: "CPU" })),
         ...pickSeries(payload, "temp.gpu_c", "avg").map((s) => ({ ...s, label: "GPU" })),
-        ...pickSeries(payload, "disk.temp_c", "avg").map((s) => ({ ...s, label: `磁盘 ${s.labels?.dev || s.label}` })),
+        ...pickSeries(payload, "disk.temp_c", "avg").map((s) => ({ ...s, label: `磁盘 ${s.labels?.disk || s.labels?.dev || s.label}` })),
       ];
       lineChart(temp.host, {
         unit: "c",

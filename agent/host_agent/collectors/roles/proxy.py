@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import socket
 import time
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 from ..base import CollectorContext, TickSnapshot, read_text_safe, run_readonly_cmd
 from .gateway import fetch_local_text, parse_prometheus_text
@@ -237,3 +237,94 @@ class ProxyCollector:
         if size_b is not None:
             ctx.record_metric("postgres.db_bytes", float(size_b), now)
         ctx.patch_current("proxy", {"postgres_db_bytes": size_b, "ts": int(now)})
+
+
+Mihomo_GROUP_TYPES = {
+    "Selector", "URLTest", "Fallback", "LoadBalance", "Relay", "Direct", "Reject",
+    "Pass", "Compatible", "RejectDrop", "Smart", "Failover",
+}
+
+
+def parse_mihomo_proxies(data: Any) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    if not isinstance(data, dict):
+        return out
+    proxies = data.get("proxies")
+    if not isinstance(proxies, dict):
+        return out
+    for name, info in proxies.items():
+        if not isinstance(info, dict):
+            continue
+        ptype = str(info.get("type") or "")
+        if ptype in Mihomo_GROUP_TYPES:
+            continue
+        history = info.get("history") if isinstance(info.get("history"), list) else []
+        delay_ms = None
+        last_time = None
+        for item in reversed(history):
+            if not isinstance(item, dict):
+                continue
+            d = item.get("delay")
+            if isinstance(d, (int, float)) and d > 0:
+                delay_ms = float(d)
+                last_time = item.get("time")
+                break
+        out.append({
+            "name": str(name),
+            "type": ptype,
+            "alive": bool(info.get("alive", False)),
+            "delay_ms": delay_ms,
+            "last_tested_at": last_time,
+            "source": "mihomo_api",
+        })
+    out.sort(key=lambda x: x["name"])
+    return out
+
+
+class MihomoUpstreamCollector:
+    """Collect real proxy-chain delay from Mihomo's read-only controller API."""
+
+    def collect(self, ctx: CollectorContext) -> None:
+        url = ctx.config.monitoring.integrations.get("mihomo_api_url")
+        if not url:
+            return
+        now = time.time()
+        base = str(url).rstrip("/")
+        text = fetch_local_text(f"{base}/proxies", timeout=2.0)
+        if not text:
+            ctx.patch_current("proxy", {
+                "upstreams_available": False,
+                "upstreams_error": "mihomo controller unreachable",
+                "upstreams_source": "mihomo_api",
+                "upstreams_ts": int(now),
+                "ts": int(now),
+            })
+            return
+        try:
+            data = json.loads(text)
+        except ValueError:
+            ctx.patch_current("proxy", {
+                "upstreams_available": False,
+                "upstreams_error": "invalid mihomo controller JSON",
+                "upstreams_source": "mihomo_api",
+                "upstreams_ts": int(now),
+                "ts": int(now),
+            })
+            return
+        entries = parse_mihomo_proxies(data)
+        for entry in entries:
+            if entry["delay_ms"] is not None:
+                ctx.record_metric(
+                    "proxy.upstream_latency_ms",
+                    entry["delay_ms"],
+                    now,
+                    labels={"proxy": entry["name"], "type": entry["type"]},
+                )
+        ctx.patch_current("proxy", {
+            "upstreams": entries,
+            "upstreams_available": True,
+            "upstreams_error": None,
+            "upstreams_source": "mihomo_api",
+            "upstreams_ts": int(now),
+            "ts": int(now),
+        })

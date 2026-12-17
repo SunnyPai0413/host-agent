@@ -23,12 +23,14 @@ export function aggregateGlobal(models) {
 
   let rx = 0;
   let tx = 0;
+  let hasRx = false;
+  let hasTx = false;
   const egressHosts = [];
   for (const m of selected) {
     // Only hosts with an explicit public-egress sample contribute (no inference from LAN/tunnel traffic).
     if (isNum(m.pubRxBps) || isNum(m.pubTxBps)) {
-      rx += m.pubRxBps || 0;
-      tx += m.pubTxBps || 0;
+      if (isNum(m.pubRxBps)) { rx += m.pubRxBps; hasRx = true; }
+      if (isNum(m.pubTxBps)) { tx += m.pubTxBps; hasTx = true; }
       egressHosts.push(m.name);
     }
   }
@@ -52,8 +54,8 @@ export function aggregateGlobal(models) {
     onlineCount: online.length,
     unreachableNames: unreachable.map((m) => m.name),
     pendingCount: pending.length,
-    publicRxBps: egressHosts.length ? rx : null,
-    publicTxBps: egressHosts.length ? tx : null,
+    publicRxBps: hasRx ? rx : null,
+    publicTxBps: hasTx ? tx : null,
     egressHosts,
     excludedVmCount: online.length - selected.length,
     servicesOk,

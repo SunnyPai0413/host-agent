@@ -9,6 +9,7 @@ import { aggregateGlobal } from "./core/aggregate.js";
 import { h, replace } from "./core/dom.js";
 import { fmtDateTime } from "./core/format.js";
 import { RANGES, monthPublicTraffic, queryHistory, rangeOf } from "./core/history.js";
+import { recordObservations } from "./core/observations.js";
 import { on, prefs, setPref, state } from "./core/store.js";
 import { navigate, parseRoute, hrefFor } from "./core/router.js";
 import { icon, segmented, toast } from "./ui/components.js";
@@ -397,13 +398,26 @@ async function refreshSummaries({ manual = false } = {}) {
   const refreshBtn = app.elements.refreshBtn;
   if (manual) refreshBtn?.classList.add("spin");
   try {
+    const observedAt = Date.now();
     const settled = await Promise.allSettled(state.nodes.map(fetchHostSummary));
+    const observations = [];
     for (const item of settled) {
       if (item.status !== "fulfilled") continue;
       const res = item.value;
       state.summaries.set(res.node.hostname, res);
       if (res.ok) state.lastGood.set(res.node.hostname, res);
+      observations.push({
+        hostname: res.node.hostname,
+        ok: Boolean(res.ok),
+        ts: res.fetchedAt || observedAt,
+      });
     }
+    for (const node of state.nodes) {
+      if (!observations.some((o) => o.hostname === node.hostname)) {
+        observations.push({ hostname: node.hostname, ok: false, ts: observedAt });
+      }
+    }
+    recordObservations(observations);
     await Promise.allSettled([
       refreshInventories(),
       refreshSparks(),

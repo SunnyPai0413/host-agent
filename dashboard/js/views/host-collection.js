@@ -86,7 +86,7 @@ function trend(label, name, key, opts) {
 
 function placeText(m) {
   if (m.zone) return m.zone;
-  return missing({ kind: "not_collected", gap: "host.location", note: "未配置位置" });
+  return missing({ kind: "unavailable", note: "未配置位置" });
 }
 
 function netCell(m) {
@@ -101,8 +101,9 @@ function netCell(m) {
 }
 
 function osCell(m) {
+  if (m.osVersion) return m.osVersion;
   if (m.kernel) return `Linux ${m.kernel}`;
-  return missing({ kind: "not_collected", gap: "host.os_version", note: false });
+  return missing({ kind: "unavailable", note: false });
 }
 
 function statusPill(m) {

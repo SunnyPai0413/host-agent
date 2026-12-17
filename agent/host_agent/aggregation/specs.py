@@ -126,6 +126,8 @@ _SPECS_LIST = [
     _spec("disk.dev_write_iops", "iops", AGG_MAX | AGG_AVG | AGG_SUM, sum_semantics="delta", tier="1m"),
     # 磁盘 I/O 延迟 (以操作数为权重), 繁忙度, 平均队列深度: MAX, AVG
     _spec("disk.dev_await_ms", "ms", AGG_MAX | AGG_AVG, weight_semantics="custom", tier="1m"),
+    _spec("disk.dev_read_await_ms", "ms", AGG_MAX | AGG_AVG, weight_semantics="custom", tier="1m"),
+    _spec("disk.dev_write_await_ms", "ms", AGG_MAX | AGG_AVG, weight_semantics="custom", tier="1m"),
     _spec("disk.dev_util_pct", "pct", AGG_MAX | AGG_AVG, tier="1m"),
     _spec("disk.dev_queue_depth", "count", AGG_MAX | AGG_AVG, tier="1m"),
     # 网络 RTT: MIN, MAX, AVG (按有效成功探针数加权)
@@ -153,9 +155,15 @@ _SPECS_LIST = [
     _spec("battery.health_pct", "pct", AGG_MIN, tier="1d"),
     # SSD 剩余寿命: MIN
     _spec("disk.ssd_life_remaining_pct", "pct", AGG_MIN, tier="1d"),
-    # 磁盘累计写入与通电小时: MAX (单调增长的长期状态)
+    # 磁盘累计写入、通电小时与通电次数: MAX (单调增长的长期状态)
     _spec("disk.total_written_bytes", "bytes", AGG_MAX, tier="1d"),
     _spec("disk.power_on_hours", "hours", AGG_MAX, tier="1d"),
+    _spec("disk.power_cycle_count", "count", AGG_MAX, tier="1d"),
+    # 磁盘健康趋势（HDD 重映射/待处理/不可纠正，NVMe 介质错误）: MAX
+    _spec("disk.hdd_reallocated_sectors", "count", AGG_MAX, tier="1d"),
+    _spec("disk.hdd_pending_sectors", "count", AGG_MAX, tier="1d"),
+    _spec("disk.hdd_uncorrectable_sectors", "count", AGG_MAX, tier="1d"),
+    _spec("disk.nvme_media_errors", "count", AGG_MAX, tier="1d"),
     # 硬件健康状态 (1=ok, 0=degraded): MIN
     _spec("hw.health_ok", "bool", AGG_MIN, tier="1d"),
     # 活跃连接与任务数量: MAX, AVG
@@ -176,6 +184,7 @@ _SPECS_LIST = [
     _spec("net.iface_drops", "count", AGG_SUM, sum_semantics="delta", tier="1m"),
     _spec("disk.smart_errors", "count", AGG_SUM, sum_semantics="delta", tier="1d"),
     # 服务可用性时长与重启次数: SUM
+    _spec("proxy.upstream_latency_ms", "ms", AGG_MIN | AGG_MAX | AGG_AVG, weight_semantics="custom", tier="5m"),
     _spec("service.up_sec", "sec", AGG_SUM, sum_semantics="duration_sec", tier="5m"),
     _spec("service.down_sec", "sec", AGG_SUM, sum_semantics="duration_sec", tier="5m"),
     _spec("service.restarts", "count", AGG_SUM, sum_semantics="delta", tier="5m"),

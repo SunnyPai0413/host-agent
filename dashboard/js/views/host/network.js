@@ -25,7 +25,7 @@ function interfaceTable(net) {
     h("table", { class: "table" },
       h("thead", null, h("tr", null,
         h("th", null, "接口"), h("th", null, "链路状态"), h("th", null, "出口"),
-        h("th", { class: "r" }, "接收 / 发送"), h("th", { class: "r" }, "PPS (收/发)"),
+        h("th", null, "地址"), h("th", { class: "r" }, "接收 / 发送"), h("th", { class: "r" }, "PPS (收/发)"),
         h("th", { class: "r" }, "错包 / 丢包"), h("th", { class: "r" }, "协商速率"), h("th", null, "驱动 / MAC"),
       )),
       h("tbody", null, ...net.interfaces.map((iface) => {
@@ -38,6 +38,9 @@ function interfaceTable(net) {
           h("td", { class: "mono" }, iface.name),
           h("td", null, statePill),
           h("td", null, iface.isPublic ? chip("公网出口") : "—"),
+          h("td", { class: "small mono" }, iface.addresses.length
+            ? iface.addresses.map((a) => `${a.local}/${a.prefixlen}`).join(", ")
+            : missing({ note: false })),
           h("td", { class: "r num" }, hasRates ? `↓ ${fmtRate(iface.rxBps)} · ↑ ${fmtRate(iface.txBps)}` : missing({ note: false })),
           h("td", { class: "r num" }, isNum(iface.rxPps) || isNum(iface.txPps) ? `${fmtNum(iface.rxPps, 0)} / ${fmtNum(iface.txPps, 0)}` : missing({ note: false })),
           h("td", { class: "r num" }, isNum(iface.errorsDelta) || isNum(iface.dropsDelta) ? `${fmtInt(iface.errorsDelta)} / ${fmtInt(iface.dropsDelta)}` : missing({ note: false })),
@@ -67,6 +70,71 @@ function wanTable(wan) {
         h("td", { class: "mono small" }, line.pd.length ? line.pd.join(", ") : "—"),
       ))),
     ));
+}
+
+function tunnelsTable(tunnels) {
+  if (!tunnels.length) return emptyBlock("未发现 WireGuard / Tailscale 或其他隧道接口");
+  return h("div", { class: "table-wrap glass-inset" },
+    h("table", { class: "table" },
+      h("thead", null, h("tr", null,
+        h("th", null, "类型"), h("th", null, "名称 / 接口"), h("th", null, "对端 / 端点"),
+        h("th", null, "状态"), h("th", null, "最近握手"), h("th", { class: "r" }, "收发流量"),
+      )),
+      h("tbody", null, ...tunnels.map((t) => h(
+        "tr", null,
+        h("td", null, chip(t.type)),
+        h("td", null, h("strong", { class: "mono" }, t.name), t.interface && t.interface !== t.name ? h("div", { class: "small muted mono" }, t.interface) : null),
+        h("td", { class: "small mono" }, [t.peer, t.endpoint].filter(Boolean).join(" · ") || "—"),
+        h("td", null, /online|connected|active/i.test(String(t.state)) ? pill("ok", t.state) : /down|offline|failed/i.test(String(t.state)) ? pill("crit", t.state) : pill("", t.state || "unknown")),
+        h("td", { class: "small" }, t.lastHandshake ? fmtDateTime(t.lastHandshake) : "—"),
+        h("td", { class: "r num" }, isNum(t.rxBytes) || isNum(t.txBytes) ? `↓ ${fmtBytes(t.rxBytes)} · ↑ ${fmtBytes(t.txBytes)}` : "—"),
+      ))),
+    ));
+}
+
+function routeSummary(routes) {
+  const defaults = [...(routes.default4 || []), ...(routes.default6 || [])];
+  const rules = [...(routes.rules4 || []), ...(routes.rules6 || [])];
+  const defaultTable = defaults.length
+    ? h("div", { class: "table-wrap glass-inset" },
+      h("table", { class: "table" },
+        h("thead", null, h("tr", null,
+          h("th", null, "族"), h("th", null, "目标"), h("th", null, "网关 / 出口"),
+          h("th", null, "设备"), h("th", null, "表"), h("th", null, "协议 / 度量"),
+        )),
+        h("tbody", null, ...defaults.map((r) => h(
+          "tr", null,
+          h("td", null, chip(r.dst === "default" && routes.default6?.includes(r) ? "IPv6" : (routes.default6?.includes(r) ? "IPv6" : "IPv4"))),
+          h("td", { class: "mono small" }, r.dst),
+          h("td", { class: "mono small" }, r.gateway || r.prefsrc || "—"),
+          h("td", { class: "mono small" }, r.dev || "—"),
+          h("td", { class: "mono small" }, r.table != null ? String(r.table) : "—"),
+          h("td", { class: "small" }, [r.protocol, isNum(r.metric) ? `metric ${r.metric}` : null].filter(Boolean).join(" · ") || "—"),
+        ))),
+      ))
+    : emptyBlock("未发现默认路由");
+  const ruleTable = rules.length
+    ? h("div", { class: "table-wrap glass-inset" },
+      h("table", { class: "table" },
+        h("thead", null, h("tr", null,
+          h("th", { class: "r" }, "优先级"), h("th", null, "源 / 目标"), h("th", null, "动作"),
+          h("th", null, "表"), h("th", null, "fwmark"), h("th", null, "设备"),
+        )),
+        h("tbody", null, ...rules.map((r) => h(
+          "tr", null,
+          h("td", { class: "r num" }, isNum(r.priority) ? String(r.priority) : "—"),
+          h("td", { class: "mono small" }, [r.src, r.dst].filter(Boolean).join(" → ") || "—"),
+          h("td", { class: "small" }, r.action || "—"),
+          h("td", { class: "mono small" }, r.table != null ? String(r.table) : "—"),
+          h("td", { class: "mono small" }, r.fwmark || "—"),
+          h("td", { class: "mono small" }, r.dev || r.iif || r.oif || "—"),
+        ))),
+      ))
+    : emptyBlock("未发现策略路由规则");
+  return h("div", { class: "stack" },
+    h("div", { class: "role-sub" }, h("h4", null, "默认路由"), defaultTable),
+    h("div", { class: "role-sub" }, h("h4", null, "策略路由规则"), ruleTable),
+  );
 }
 
 export function mount(container, hostCtx) {
@@ -127,13 +195,30 @@ export function mount(container, hostCtx) {
 
     const addresses = panel("地址信息", { iconName: "globe" },
       tiles(
-        tile({ label: "公网 IPv4 / IPv6", value: null, miss: { kind: "not_collected", gap: "net.public_ip" } }),
-        tile({ label: "内网 IP", value: null, miss: { kind: "not_collected", gap: "net.lan_ip" } }),
-        tile({ label: "Tailscale IP", value: null, miss: { kind: "not_collected", gap: "net.tailscale_ip" } }),
+        tile({
+          label: "公网 IPv4",
+          value: net.publicIpv4 || (net.publicIpv4All.length ? net.publicIpv4All.join(", ") : null),
+          miss: { kind: "unavailable", note: "未检测到公网 IPv4" },
+        }),
+        tile({
+          label: "公网 IPv6",
+          value: net.publicIpv6 || (net.publicIpv6All.length ? net.publicIpv6All.join(", ") : null),
+          miss: { kind: "unavailable", note: "未检测到公网 IPv6" },
+        }),
+        tile({
+          label: "内网 IP",
+          value: net.lanIps.length ? net.lanIps.join(", ") : null,
+          miss: { kind: "unavailable", note: "未检测到内网地址" },
+        }),
+        tile({
+          label: "Tailscale IP",
+          value: net.tailscaleIps.length ? net.tailscaleIps.join(", ") : null,
+          miss: { kind: "unavailable", note: "未检测到 Tailscale 地址" },
+        }),
         tile({
           label: "Multi-WAN IPv6 PD 前缀",
           value: pd.length ? pd.join(", ") : null,
-          miss: { kind: "not_collected", note: "无 Multi-WAN PD 数据" },
+          miss: { kind: "unavailable", note: "无 Multi-WAN PD 数据" },
         }),
       ));
 
@@ -166,8 +251,8 @@ export function mount(container, hostCtx) {
       addresses,
       panel("公网累计流量与吞吐", { iconName: "arrow-left-right" }, monthTiles),
       panel("网络接口", { iconName: "network", sub: `${net.interfaces.length} 个接口` }, interfaceTable(net)),
-      panel("隧道连接状态", { iconName: "git-branch" },
-        emptyBlock("隧道连接状态保留展示位", { kind: "not_collected", gap: "net.tunnel" })),
+      panel("隧道连接状态", { iconName: "git-branch", sub: `${net.tunnels.length} 条隧道` }, tunnelsTable(net.tunnels)),
+      panel("默认路由与策略路由", { iconName: "git-branch" }, routeSummary(net.routes)),
     ];
     if (net.wan) {
       const active = net.wan.active || {};

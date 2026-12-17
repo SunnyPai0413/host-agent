@@ -9,6 +9,7 @@ Decentralized per-host HTTPS system monitoring, multi-resolution local history, 
 - **Strict single-path rollups**: `1m -> 1h -> 1d`, `5m -> 1h -> 1d`, `1h -> 1d`, or `1d` direct; weighted averages and counter-reset detection; restart catch-up.
 - **Optional DCG approval queue**: disabled by default; when no node enables DCG, the dashboard automatically hides all DCG UI elements.
 - **Caller nixpkgs**: exported NixOS module and package builders always use the caller's `pkgs`.
+- **Hardware-driven collection**: GPU and SMART collectors run independently of Desktop/Storage roles; multi-GPU (Intel/AMD/NVIDIA), full HDD/SATA SSD/NVMe SMART, ZFS vdev + md RAID topology, iproute2 addresses/routes/policy rules/tunnels, listening sockets, GitOps commit metadata, and virtualization/proxy upstream state are exposed through the existing read-only API.
 
 ## Quick Start (NixOS Flake)
 
@@ -52,11 +53,20 @@ The dashboard is a zero-build, dependency-free static frontend served by `dashbo
 
 - **Visual system**: low-saturation frosted glass (`css/tokens.css`, `css/base.css`, `css/components.css`, `css/views.css`) with `system | dark | light` themes. The theme is resolved in an inline `<head>` script before first paint, so switching themes does not flash.
 - **No framework / no CDN**: plain HTML + CSS Variables + native JavaScript ES Modules + Canvas 2D charts + bundled local Lucide SVG icons (`js/ui/icons.js`).
-- **Core layer** (`js/core/`): `api.js` (direct-connect API client + DCG mutations), `adapt.js` (API → view-model adapters, missing values stay `null`), `aggregate.js` (de-duplicated global aggregation), `history.js` (multi-resolution history queries + month-to-date public traffic), `gaps.js` (single registry of not-yet-collected backend fields), `status.js` (thresholds), `store.js` (preferences + runtime state), `router.js` (hash router), `dom.js` (DOM helpers + keyed reconciliation), `format.js`.
-- **UI layer** (`js/ui/`): `components.js` (cards, tiles, pills, five-state missing-value placeholders, panels, toasts), `charts.js` (line / step / area, bidirectional traffic, sparklines, status timelines; theme-aware and gap-preserving), `icons.js`.
+- **Core layer** (`js/core/`): `api.js` (direct-connect API client + DCG mutations), `adapt.js` (API → view-model adapters, missing values stay `null`), `aggregate.js` (de-duplicated global aggregation), `history.js` (multi-resolution history queries + month-to-date public traffic), `observations.js` (browser-side host reachability observations), `gaps.js` (currently empty after all listed backend gaps were implemented), `status.js` (thresholds), `store.js` (preferences + runtime state), `router.js` (hash router), `dom.js` (DOM helpers + keyed reconciliation), `format.js`.
+- **UI layer** (`js/ui/`): `components.js` (cards, tiles, pills, typed missing-value placeholders, panels, toasts), `charts.js` (line / step / area, bidirectional traffic, sparklines, status timelines; theme-aware and gap-preserving), `icons.js`.
 - **Views** (`js/views/`): `overview.js` (4 summary cards + host collection), `hosts.js` (filterable/sortable host collection), `host-collection.js` (shared grouping/search/card/list view with keyed in-place updates), `notifications.js` (merged event stream + realtime alerts), `dcg.js` (one-time approval queue, command preview and reusable host queue panels).
 - **Host detail** (`js/views/host/`): `index.js` (hero, 6 tabs, 3s `/current` polling), `overview.js`, `compute.js`, `storage.js`, `network.js`, `services.js`, `roles.js`, and `smart-dialog.js` (SMART disk detail dialog that refreshes in place).
 - **Shell** (`index.html`, `js/app.js`): floating sidebar navigation, topbar range/theme/auto-refresh/manual-refresh/monitor-mode controls, 10s concurrent refresh, lazy inventory fetch on `inventory_hash` changes, lazy sparkline and month-traffic refresh, `visibilitychange` pause/resume with in-flight abort, and in-place active-view updates that preserve scroll position and open dialogs.
+
+### Backend collection capabilities
+
+- **Host identity**: declarative `monitoring.location` / `monitoring.zone`, full `/etc/os-release` fields, GPU model names from PCI/lspci, and GitOps deployment commit/status read from `nixos-deploy` transaction metadata, `last-good.json`, and `refs/nixos-deploy/last-successful` (never a remote latest commit).
+- **GPU**: hardware-driven collector independent of the Desktop profile. Supports AMD/Intel DRM sysfs (including Intel Arc LMEM and idle-residency utilization fallback) and NVIDIA via `nvidia-smi`, with per-device labels `gpu` and multi-GPU current state.
+- **Storage/SMART**: hardware-driven SMART collector independent of the Storage profile; standby-safe (`smartctl -n standby -j -a`), retains last valid data and collection time across sleeping/unavailable/unsupported states. Parses HDD ATA attributes, vendor-aware SATA SSD semantics (no generic ID inference for life/writes), full NVMe health log, SMART error logs, ZFS vdev topology, md RAID state, and decoupled mirror sync state. Disk history uses stable `disk` identifiers (WWN/serial) and split read/write await metrics weighted by the corresponding IO counts.
+- **Network**: iproute2 addresses classified into public/LAN/Tailscale, default routes, policy rules, WireGuard/Tailscale/generic tunnel state with handshake information, while existing WAN/interface traffic collection avoids double-counting tunnel traffic.
+- **Services & roles**: listening sockets from procfs associated with systemd units, service failure/recovery events, GitOps commit/sync status, libvirt/Incus VM inventory when present, Mihomo controller upstream latency (real proxy-chain delay), and existing Gateway/Storage/Compute/Proxy/Desktop/IoT metrics.
+- **History**: new metrics include `disk.dev_read_await_ms`, `disk.dev_write_await_ms`, `disk.power_cycle_count`, HDD sector trends, NVMe media errors, `proxy.upstream_latency_ms`, and service up/down/restart series. Browser-observed host online history is stored locally by the dashboard; unobserved periods remain unknown and are never treated as offline.
 
 ### Verification
 
@@ -65,60 +75,16 @@ nix flake check
 nix build .#dashboard --no-link
 ```
 
-## 待补全的后端采集项清单
+## 剩余限制（设备或服务不支持时保留空状态）
 
-The list below mirrors `dashboard/js/core/gaps.js` 1:1. Views show these values as typed missing placeholders instead of inventing data; `not_collected` means the backend has no such field yet.
+`dashboard/js/core/gaps.js` 中原先列出的后端缺失项已全部实现并清理。以下限制属于设备/服务能力边界，界面会显示规范空状态而不是伪造数据：
 
-| Gap ID | 指标项 | 页面 | 所需字段 | 现有数据来源 |
-| :--- | :--- | :--- | :--- | :--- |
-| `host.location` | 地理位置 / 可用区 | 主机卡片 / 主机详情 | location / zone（Agent 上报或集中配置） | Agent 未上报；仅读取 nodes.json 节点上的可选 location / zone 字段 |
-| `host.os_version` | 操作系统版本 | 主机卡片 / 主机详情 | os-release: NAME, VERSION_ID, BUILD_ID | inventory.board.kernel / arch 仅含内核与架构 |
-| `host.gpu_model` | GPU 型号名称 | 主机详情 · 概况 / 计算 | gpus[].name | inventory.gpus[] 仅含 vendor_id / device_id / driver |
-| `host.deploy_commit` | 当前部署 Commit | 主机详情 · 服务与部署 | deployment.commit / flake_rev | deployment 仅含 generation 与 current_system 路径 |
-| `gpu.multi` | 多 GPU 独立指标 | 主机详情 · 计算 | gpus[]: {card, util_pct, vram_*, temp_c, power_w} | current.desktop.gpu_* 仅采集首个有数据的 DRM 设备 |
-| `gpu.non_desktop` | 非 desktop 角色的 GPU 实时指标 | 主机详情 · 计算 | gpu util / vram / temp / power | GPU 采集仅随 desktop profile 注册 |
-| `storage.array_state` | RAID / 镜像阵列状态 | 主机详情 · 存储 | md / ZFS vdev 拓扑与降级状态 | current.storage.pools[].health 仅为池级健康 |
-| `disk.smart_collected_at` | 最近 SMART 采集时间 | SMART 浮窗 | storage.smart[dev].collected_at | storage.ts 被 5s ZFS 快路径覆盖，不能代表 SMART 时间 |
-| `disk.power_cycles` | 累计通电次数 | SMART 浮窗 | smart[dev].power_cycle_count | 未采集 |
-| `disk.max_temp` | SMART 历史最高温度 | SMART 浮窗 | smart[dev].temperature.lifetime_max | 仅可由历史曲线推导窗口内最高值 |
-| `disk.read_await` | 读取 IO 平均延迟 | SMART 浮窗 | disk.devices[dev].read_await_ms | 仅有读写合并的 await_ms |
-| `disk.write_await` | 写入 IO 平均延迟 | SMART 浮窗 | disk.devices[dev].write_await_ms | 仅有读写合并的 await_ms |
-| `disk.bad_sector_trend` | 坏扇区变化趋势 | SMART 浮窗 | 时序 disk.reallocated_sectors / pending_sectors | 未采集独立指标 |
-| `disk.media_error_trend` | 介质错误变化趋势 | SMART 浮窗 | 时序 disk.media_errors | disk.smart_errors 为混合计数，不可映射 |
-| `disk.error_log` | SMART 错误日志 | SMART 浮窗 | smartctl -l error 条目 | 未采集 |
-| `smart.hdd.05` | 重映射扇区数 (05) | SMART 浮窗 · HDD | ata_smart_attributes id=5 raw | 仅合并进 smart_errors_raw |
-| `smart.hdd.197` | 当前待处理扇区数 (197) | SMART 浮窗 · HDD | id=197 raw | 仅合并进 smart_errors_raw |
-| `smart.hdd.198` | 离线不可纠正扇区数 (198) | SMART 浮窗 · HDD | id=198 raw | 仅合并进 smart_errors_raw |
-| `smart.hdd.196` | 重映射事件数 (196) | SMART 浮窗 · HDD | id=196 raw | 未采集 |
-| `smart.hdd.187` | 报告的不可纠正错误 (187) | SMART 浮窗 · HDD | id=187 raw | 仅合并进 smart_errors_raw |
-| `smart.hdd.199` | 接口 CRC 错误 (199) | SMART 浮窗 · HDD | id=199 raw | 未采集 |
-| `smart.hdd.193` | 磁头加载 / 卸载次数 (193) | SMART 浮窗 · HDD | id=193 raw | 未采集 |
-| `smart.hdd.22` | 氦气水平 (22) | SMART 浮窗 · HDD | id=22 value（仅氦气盘） | 未采集 |
-| `smart.hdd.rpm` | 主轴转速 | SMART 浮窗 · HDD | rotation_rate | 未采集 |
-| `smart.hdd.01` | 读取错误率 (01) | SMART 浮窗 · HDD | id=1 raw / value | 未采集 |
-| `smart.hdd.188` | 命令超时 (188) | SMART 浮窗 · HDD | id=188 raw | 未采集 |
-| `smart.sata.nand_writes` | 累计 NAND 写入量 | SMART 浮窗 · SATA SSD | 厂商属性（如 233/249） | 未采集 |
-| `smart.sata.spare` | 备用块余量 | SMART 浮窗 · SATA SSD | 厂商属性（如 170/232） | 未采集 |
-| `smart.sata.pe_cycles` | 擦写次数 | SMART 浮窗 · SATA SSD | 厂商属性（如 173/177） | 未采集 |
-| `smart.sata.uncorrectable` | 不可纠正错误 | SMART 浮窗 · SATA SSD | id=187 / 198 raw | 仅合并进 smart_errors_raw |
-| `smart.sata.crc` | 接口 CRC 错误 | SMART 浮窗 · SATA SSD | id=199 raw | 未采集 |
-| `smart.sata.unsafe_shutdown` | 异常断电次数 | SMART 浮窗 · SATA SSD | id=174 / 192 raw | 未采集 |
-| `smart.nvme.critical_warning` | Critical Warning 关键警告 | SMART 浮窗 · NVMe | nvme_smart_health_information_log.critical_warning | 未采集 |
-| `smart.nvme.spare` | Available Spare 可用备用空间 | SMART 浮窗 · NVMe | available_spare | 未采集 |
-| `smart.nvme.spare_threshold` | Available Spare Threshold | SMART 浮窗 · NVMe | available_spare_threshold | 未采集 |
-| `smart.nvme.media_errors` | 介质与数据完整性错误 | SMART 浮窗 · NVMe | media_errors（独立字段） | 仅作为 smart_errors_raw 聚合，不可单独映射 |
-| `smart.nvme.error_log` | 错误日志条目数 | SMART 浮窗 · NVMe | num_err_log_entries | 未采集 |
-| `smart.nvme.sensors` | 各温度传感器读数 | SMART 浮窗 · NVMe | temperature_sensors[] | 仅有单一 temp_c |
-| `smart.nvme.warn_time` | 警告温度累计时间 | SMART 浮窗 · NVMe | warning_temp_time | 未采集 |
-| `smart.nvme.crit_time` | 临界温度累计时间 | SMART 浮窗 · NVMe | critical_comp_time | 未采集 |
-| `smart.nvme.thermal` | 热管理触发次数及持续时间 | SMART 浮窗 · NVMe | thm_temp1/2_trans_count, thm_temp1/2_total_time | 未采集 |
-| `net.public_ip` | 公网 IPv4 / IPv6 | 主机详情 · 网络 | addresses.public[] | 无地址类采集；multiwan 仅含 PD 前缀 |
-| `net.lan_ip` | 内网 IP 地址 | 主机详情 · 网络 | interfaces[].addresses[] | 未采集 |
-| `net.tailscale_ip` | Tailscale IP 地址 | 主机详情 · 网络 | tailscale.ips[] | 未采集 |
-| `net.tunnel` | 隧道连接状态 | 主机详情 · 网络 | tunnels[]: {name, state, peer, last_handshake} | 未采集 |
-| `svc.ports` | 服务监听端口 | 主机详情 · 服务与部署 | units[].listen_ports[] | systemd 单元数据不含监听端口 |
-| `gateway.routes` | 路由状态 | 角色 · Gateway | routes[]: default / 策略路由摘要 | 未采集 |
-| `gateway.tunnels` | 隧道状态 | 角色 · Gateway | tunnels[] | 未采集 |
-| `compute.vms` | 虚拟机运行状态 | 角色 · Compute | vms[]: {name, state, vcpu, mem} | 未采集（仅有 Nix 构建任务） |
-| `proxy.upstream_latency` | 上游节点延迟 | 角色 · Proxy | upstreams[]: {name, rtt_ms, loss_pct} | 未采集 |
-| `history.online` | 主机在线状态历史 | 主机详情 · 概况 | 时序 agent.up / 外部探测记录 | 无在线/离线历史；当前时间线仅反映采集数据覆盖 |
+- **SATA SSD 厂商语义**：仅对已识别型号/厂商按对应属性语义转换寿命、主机写入量、NAND 写入量、备用块余量、擦写次数、不可纠正错误、CRC 错误与异常断电次数；未识别型号只保留 ATA 原始属性及标准化值，不强行推断寿命或写入量。
+- **HDD 氦气属性 22**：仅氦气盘或固件提供该属性时显示，否则显示「设备不支持 / 未报告」。
+- **SMART 历史最高温 / 错误日志**：依赖设备实际上报（例如部分 NVMe 不提供历史最高温或错误日志）；不支持时显示空状态。休眠、采集失败、设备不支持、健康未知与健康异常分别呈现，并保留最近有效数据及采集时间。
+- **GPU 指标**：依赖驱动 sysfs 或 `nvidia-smi` 暴露的字段；部分驱动不提供利用率、显存、功耗或频率时对应字段为空。Intel Arc 利用率在无 `gpu_busy_percent` 时通过 idle residency 差分估算。
+- **代理上游延迟**：仅通过实际代理服务支持的接口采集（当前适配 Mihomo external-controller 的真实代理链路延迟）；Hysteria2 Server traffic API 不提供延迟字段，因此不会用普通网络 ping 冒充代理链路延迟。
+- **虚拟机**：仅当主机存在 libvirt（`virsh`）或 Incus（`incus`）后端时采集；未检测到后端时显示空状态。homelab-infra 当前未声明此类虚拟化后端。
+- **主机在线历史**：由当前浏览器实际连接观测记录在 localStorage 中，只覆盖面板打开且执行刷新时的观测；关闭页面或无观测时段保持未知，不等同于离线。
+- **DDNS/远程最新提交**：部署 Commit 只读取本机实际部署元数据，不查询远端仓库最新提交。
+

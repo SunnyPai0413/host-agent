@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .base import CollectorContext, TickSnapshot, read_text_safe
+from .disk_identity import stable_disk_id
 
 VIRTUAL_FS_TYPES = frozenset({
     "proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "cgroup", "cgroup2",
@@ -71,6 +72,8 @@ def compute_disk_metrics(
     total_wait_ms = max(0, d_rd_ticks) + max(0, d_wr_ticks) + max(0, d_dc_ticks) + max(0, d_fl_ticks)
 
     await_ms: Optional[float] = (total_wait_ms / total_ios) if total_ios > 0 else None
+    read_await_ms: Optional[float] = (max(0, d_rd_ticks) / d_rd_ios) if d_rd_ios > 0 else None
+    write_await_ms: Optional[float] = (max(0, d_wr_ticks) / d_wr_ios) if d_wr_ios > 0 else None
     util_pct = max(0.0, min(100.0, (d_tot_ticks / (dt * 1000.0)) * 100.0))
     queue_depth = max(0.0, d_rq_ticks / (dt * 1000.0))
 
@@ -85,6 +88,8 @@ def compute_disk_metrics(
         "write_iops": d_wr_ios / dt,
         "total_ios": float(total_ios),
         "await_ms": await_ms,
+        "read_await_ms": read_await_ms,
+        "write_await_ms": write_await_ms,
         "util_pct": util_pct,
         "queue_depth": queue_depth,
         "in_flight": float(curr["ios_pgr"]),
@@ -364,7 +369,8 @@ class SystemCollector:
             total_read_bytes += m["read_bytes"]
             total_write_bytes += m["write_bytes"]
 
-            lbl = {"dev": dev}
+            disk_id = stable_disk_id(dev, snap.sys_root)
+            lbl = {"disk": disk_id}
             ctx.record_metric("disk.dev_read_bps", m["read_bps"], snap.ts, labels=lbl, sum_increment=m["read_bytes"])
             ctx.record_metric("disk.dev_write_bps", m["write_bps"], snap.ts, labels=lbl, sum_increment=m["write_bytes"])
             ctx.record_metric("disk.dev_read_iops", m["read_iops"], snap.ts, labels=lbl, sum_increment=m["read_ios"])
@@ -377,15 +383,34 @@ class SystemCollector:
                     labels=lbl,
                     weight=m["total_ios"],
                 )
+            if m.get("read_await_ms") is not None and m["read_ios"] > 0:
+                ctx.record_metric(
+                    "disk.dev_read_await_ms",
+                    m["read_await_ms"],
+                    snap.ts,
+                    labels=lbl,
+                    weight=m["read_ios"],
+                )
+            if m.get("write_await_ms") is not None and m["write_ios"] > 0:
+                ctx.record_metric(
+                    "disk.dev_write_await_ms",
+                    m["write_await_ms"],
+                    snap.ts,
+                    labels=lbl,
+                    weight=m["write_ios"],
+                )
             ctx.record_metric("disk.dev_util_pct", m["util_pct"], snap.ts, labels=lbl)
             ctx.record_metric("disk.dev_queue_depth", m["queue_depth"], snap.ts, labels=lbl)
 
             per_dev[dev] = {
+                "id": disk_id,
                 "read_bps": round(m["read_bps"], 2),
                 "write_bps": round(m["write_bps"], 2),
                 "read_iops": round(m["read_iops"], 2),
                 "write_iops": round(m["write_iops"], 2),
                 "await_ms": round(m["await_ms"], 3) if m["await_ms"] is not None else None,
+                "read_await_ms": round(m["read_await_ms"], 3) if m.get("read_await_ms") is not None else None,
+                "write_await_ms": round(m["write_await_ms"], 3) if m.get("write_await_ms") is not None else None,
                 "util_pct": round(m["util_pct"], 2),
                 "queue_depth": round(m["queue_depth"], 3),
                 "in_flight": int(m["in_flight"]),
@@ -494,7 +519,7 @@ class SystemCollector:
                 ctx.record_metric("net.public_rx_bytes", pub_rx_bytes, snap.ts, sum_increment=pub_rx_bytes)
                 ctx.record_metric("net.public_tx_bytes", pub_tx_bytes, snap.ts, sum_increment=pub_tx_bytes)
 
-            ctx.update_current("network", {
+            ctx.patch_current("network", {
                 "total_rx_bps": round(total_rx_bps, 2),
                 "total_tx_bps": round(total_tx_bps, 2),
                 "public_rx_bps": round(pub_rx_bps, 2) if any_pub else None,

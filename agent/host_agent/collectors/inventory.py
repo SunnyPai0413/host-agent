@@ -29,6 +29,38 @@ def _dmi(name: str, sys_root: Path = Path("/sys")) -> Optional[str]:
     return val
 
 
+def read_os_release(path: Path = Path("/etc/os-release")) -> Dict[str, Optional[str]]:
+    fields: Dict[str, Optional[str]] = {
+        "os_name": None,
+        "os_version": None,
+        "os_version_id": None,
+        "os_build_id": None,
+        "os_pretty_name": None,
+        "os_id": None,
+    }
+    raw = read_text_safe(path)
+    if not raw:
+        return fields
+    values: Dict[str, str] = {}
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            v = v[1:-1]
+        v = v.replace('\\"', '"').replace('\\\\', '\\')
+        values[k.strip()] = v
+    fields["os_name"] = values.get("NAME") or None
+    fields["os_version"] = values.get("VERSION") or values.get("VERSION_ID") or None
+    fields["os_version_id"] = values.get("VERSION_ID") or None
+    fields["os_build_id"] = values.get("BUILD_ID") or None
+    fields["os_pretty_name"] = values.get("PRETTY_NAME") or values.get("NAME") or None
+    fields["os_id"] = values.get("ID") or None
+    return fields
+
+
 def collect_board_and_system(ctx: CollectorContext, sys_root: Path = Path("/sys")) -> Dict[str, Any]:
     virt = None
     sdv = ctx.tool("systemd-detect-virt") or "systemd-detect-virt"
@@ -63,6 +95,7 @@ def collect_board_and_system(ctx: CollectorContext, sys_root: Path = Path("/sys"
         "virtualization": virt,
         "kernel": platform.release(),
         "arch": platform.machine(),
+        **read_os_release(),
     }
 
 
@@ -221,6 +254,7 @@ def collect_disks_inventory(ctx: CollectorContext, sys_root: Path = Path("/sys")
 
         disks.append({
             "name": name,
+            "id": stable_disk_id(name, sys_root),
             "model": model,
             "vendor": vendor,
             "serial": serial,
@@ -234,11 +268,28 @@ def collect_disks_inventory(ctx: CollectorContext, sys_root: Path = Path("/sys")
     return disks
 
 
-def collect_gpus_inventory(sys_root: Path = Path("/sys")) -> List[Dict[str, Any]]:
+def _gpu_name_from_lspci(slot: Optional[str], lspci_bin: Optional[str]) -> Optional[str]:
+    if not slot or not lspci_bin:
+        return None
+    rc, out, _ = run_readonly_cmd([lspci_bin, "-mm", "-s", slot], timeout=2.0)
+    if rc != 0 or not out.strip():
+        return None
+    quoted = re.findall(r'"([^"]*)"', out.splitlines()[0])
+    if len(quoted) >= 3:
+        vendor_name, device_name = quoted[1], quoted[2]
+        vendor_name = re.sub(r"\s+(Corporation|Inc\.?|Ltd\.?|Co\.,?\s*Ltd\.?)$", "", vendor_name).strip()
+        if device_name and device_name != vendor_name:
+            return f"{vendor_name} {device_name}".strip()
+        return device_name or vendor_name or None
+    return None
+
+
+def collect_gpus_inventory(ctx: CollectorContext, sys_root: Path = Path("/sys")) -> List[Dict[str, Any]]:
     gpus: List[Dict[str, Any]] = []
     drm_dir = sys_root / "class/drm"
     if not drm_dir.is_dir():
         return gpus
+    lspci_bin = ctx.tool("lspci")
     for card in sorted(drm_dir.glob("card[0-9]*")):
         if "-" in card.name:
             continue
@@ -249,9 +300,22 @@ def collect_gpus_inventory(sys_root: Path = Path("/sys")) -> List[Dict[str, Any]
         device = (read_text_safe(dev / "device") or "").strip() or None
         driver_link = dev / "driver"
         driver = driver_link.resolve().name if driver_link.is_symlink() else None
+        slot = None
+        try:
+            if dev.is_symlink():
+                resolved = dev.resolve().name
+                if re.match(r"^[0-9a-fA-F]{4}:", resolved):
+                    slot = resolved
+        except OSError:
+            slot = None
+        name = _gpu_name_from_lspci(slot, lspci_bin)
         vram_raw = (read_text_safe(dev / "mem_info_vram_total") or "").strip()
+        if not vram_raw.isdigit():
+            vram_raw = (read_text_safe(dev / "lmem_total_bytes") or "").strip()
         gpus.append({
             "card": card.name,
+            "name": name,
+            "pci_slot": slot,
             "vendor_id": vendor,
             "device_id": device,
             "driver": driver,
@@ -383,7 +447,7 @@ def collect_full_inventory(ctx: CollectorContext) -> Dict[str, Any]:
         "cpu": collect_cpu_inventory(),
         "memory": collect_memory_inventory(ctx),
         "disks": collect_disks_inventory(ctx),
-        "gpus": collect_gpus_inventory(),
+        "gpus": collect_gpus_inventory(ctx),
         "nics": collect_nics_and_sfp_inventory(ctx),
         "pcie": collect_pcie_inventory(),
         "power_and_peripherals": collect_power_and_peripherals(),

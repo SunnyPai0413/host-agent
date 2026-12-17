@@ -62,8 +62,78 @@ function mirrorsTable(mirrors) {
     ));
 }
 
-function gatewaySection(data) {
+function routeTables(routes) {
+  const defaults = [...(routes.default4 || []), ...(routes.default6 || [])];
+  const rules = [...(routes.rules4 || []), ...(routes.rules6 || [])];
   const children = [];
+  if (defaults.length) {
+    children.push(h("div", { class: "table-wrap glass-inset" },
+      h("table", { class: "table" },
+        h("thead", null, h("tr", null,
+          h("th", null, "目标"), h("th", null, "网关 / 源地址"), h("th", null, "设备"),
+          h("th", null, "表"), h("th", null, "协议 / 度量"),
+        )),
+        h("tbody", null, ...defaults.map((r) => h(
+          "tr", null,
+          h("td", { class: "mono small" }, r.dst || "default"),
+          h("td", { class: "mono small" }, r.gateway || r.prefsrc || "—"),
+          h("td", { class: "mono small" }, r.dev || "—"),
+          h("td", { class: "mono small" }, r.table != null ? String(r.table) : "—"),
+          h("td", { class: "small" }, [r.protocol, isNum(r.metric) ? `metric ${r.metric}` : null].filter(Boolean).join(" · ") || "—"),
+        ))),
+      )));
+  } else {
+    children.push(emptyBlock("未检测到默认路由"));
+  }
+  if (rules.length) {
+    children.push(h("div", { class: "table-wrap glass-inset" },
+      h("table", { class: "table" },
+        h("thead", null, h("tr", null,
+          h("th", { class: "r" }, "优先级"), h("th", null, "源 / 目标"), h("th", null, "动作"),
+          h("th", null, "表"), h("th", null, "fwmark"), h("th", null, "设备"),
+        )),
+        h("tbody", null, ...rules.map((r) => h(
+          "tr", null,
+          h("td", { class: "r num" }, isNum(r.priority) ? String(r.priority) : "—"),
+          h("td", { class: "mono small" }, [r.src, r.dst].filter(Boolean).join(" → ") || "—"),
+          h("td", { class: "small" }, r.action || "—"),
+          h("td", { class: "mono small" }, r.table != null ? String(r.table) : "—"),
+          h("td", { class: "mono small" }, r.fwmark || "—"),
+          h("td", { class: "mono small" }, r.dev || r.iif || r.oif || "—"),
+        ))),
+      )));
+  } else {
+    children.push(emptyBlock("未检测到策略路由规则"));
+  }
+  return h("div", { class: "stack" }, ...children);
+}
+
+function tunnelsList(tunnels) {
+  if (!tunnels.length) return emptyBlock("未发现隧道接口");
+  return h("div", { class: "table-wrap glass-inset" },
+    h("table", { class: "table" },
+      h("thead", null, h("tr", null,
+        h("th", null, "类型"), h("th", null, "名称 / 接口"), h("th", null, "对端 / 端点"),
+        h("th", null, "状态"), h("th", null, "最近握手"), h("th", { class: "r" }, "收发流量"),
+      )),
+      h("tbody", null, ...tunnels.map((t) => h(
+        "tr", null,
+        h("td", null, chip(t.type || "tunnel")),
+        h("td", null, h("strong", { class: "mono" }, t.name || t.interface || "—")),
+        h("td", { class: "mono small" }, [t.peer, t.endpoint].filter(Boolean).join(" · ") || "—"),
+        h("td", null, /online|connected|active/i.test(String(t.state)) ? pill("ok", t.state) : /down|offline|failed/i.test(String(t.state)) ? pill("crit", t.state) : pill("", t.state || "unknown")),
+        h("td", { class: "small" }, t.lastHandshake ? String(t.lastHandshake) : "—"),
+        h("td", { class: "r num" }, isNum(t.rxBytes) || isNum(t.txBytes) ? `↓ ${fmtBytes(t.rxBytes)} · ↑ ${fmtBytes(t.txBytes)}` : "—"),
+      ))),
+    ));
+}
+
+function gatewaySection(data, cur) {
+  const children = [];
+  const routes = (cur && cur.network && cur.network.routes) || data.routes || {};
+  const tunnels = (cur && cur.network && cur.network.tunnels) || data.tunnels || [];
+  const defaults = [...(routes.default4 || []), ...(routes.default6 || [])];
+  const rules = [...(routes.rules4 || []), ...(routes.rules6 || [])];
   children.push(tiles(
     tile({
       label: "Conntrack 连接数 / 上限",
@@ -71,13 +141,16 @@ function gatewaySection(data) {
       miss: { kind: "unavailable", note: "暂无数据" },
     }),
     tile({ label: "DHCP 租约数量", value: isNum(data.dhcp_leases) ? fmtInt(data.dhcp_leases) : null, miss: { kind: "unavailable", note: "未配置或暂无数据" } }),
-    tile({ label: "路由状态", value: null, miss: { kind: "not_collected", gap: "gateway.routes" } }),
-    tile({ label: "隧道状态", value: null, miss: { kind: "not_collected", gap: "gateway.tunnels" } }),
+    tile({ label: "默认路由", value: defaults.length ? `${defaults.length} 条` : null, miss: { kind: "unavailable", note: "未检测到默认路由" } }),
+    tile({ label: "策略路由规则", value: rules.length ? `${rules.length} 条` : null, miss: { kind: "unavailable", note: "未检测到策略路由规则" } }),
+    tile({ label: "隧道", value: tunnels.length ? `${tunnels.length} 条` : null, miss: { kind: "unavailable", note: "未发现隧道接口" } }),
   ));
   children.push(h("div", { class: "role-sub" },
     h("h4", null, "WAN 链路状态（Multi-WAN）"),
     data.multiwan ? multiwanTable(data.multiwan) : emptyBlock("未配置 Multi-WAN 状态或暂无数据"),
   ));
+  children.push(h("div", { class: "role-sub" }, h("h4", null, "默认路由与策略路由"), routeTables(routes)));
+  children.push(h("div", { class: "role-sub" }, h("h4", null, "隧道状态"), tunnelsList(tunnels)));
   if (data.dns) {
     const dns = data.dns;
     children.push(h("div", { class: "role-sub" },
@@ -156,12 +229,12 @@ function storageSection(data, cur) {
       miss: { kind: "unavailable", note: "无 ZFS ARC 数据" },
     }),
   ));
-  const mirrors = cur.gateway?.mirrors;
+  const mirrors = cur.storage?.mirrors || cur.gateway?.mirrors;
   children.push(h("div", { class: "role-sub" },
     h("h4", null, "镜像站同步状态"),
     mirrors && Object.keys(mirrors).length
       ? mirrorsTable(mirrors)
-      : missing({ kind: "not_collected", note: "镜像同步状态尚未独立采集（需 Gateway 角色采集 gateway.mirrors）" }),
+      : emptyBlock("未配置或未发现镜像同步任务"),
   ));
   return children;
 }
@@ -175,34 +248,48 @@ function computeSection(data, cur, inv, roles) {
     tile({ label: "Nix Store 体积", value: isNum(data.nix_store_bytes) ? fmtBytes(data.nix_store_bytes) : null, miss: { kind: "unavailable", note: "暂无数据" } }),
   ));
   const gpus = Array.isArray(inv?.gpus) ? inv.gpus : [];
-  const desktop = cur?.desktop || {};
-  const hasGpuMetrics = [desktop.gpu_util_pct, desktop.gpu_vram_used_bytes, desktop.gpu_temp_c, desktop.gpu_power_w].some(isNum);
-  if (gpus.length || hasGpuMetrics) {
+  const liveGpus = Array.isArray(cur?.gpu?.devices) ? cur.gpu.devices : [];
+  if (gpus.length || liveGpus.length) {
     const gpuChildren = [];
-    if (gpus.length) {
-      gpuChildren.push(h("div", { class: "role-list" }, ...gpus.map((g) => h("div", { class: "role-list-item" },
-        h("strong", { class: "mono" }, g.card || "GPU"),
-        h("span", { class: "muted small" }, [g.vendor_id, g.device_id].filter(Boolean).join(":") || "—"),
-        h("span", { class: "spacer" }),
-        h("span", { class: "small" }, g.driver || "—"),
-      ))));
-    }
-    if (hasGpuMetrics) {
-      gpuChildren.push(tiles(
-        tile({ label: "GPU 使用率", value: isNum(desktop.gpu_util_pct) ? fmtPct(desktop.gpu_util_pct) : null, miss: { kind: "unavailable", note: "暂无数据" } }),
-        tile({ label: "GPU 显存", value: isNum(desktop.gpu_vram_used_bytes) ? fmtBytes(desktop.gpu_vram_used_bytes) : null, miss: { kind: "unavailable", note: "暂无数据" } }),
-        tile({ label: "GPU 温度", value: isNum(desktop.gpu_temp_c) ? fmtTemp(desktop.gpu_temp_c) : null, miss: { kind: "unavailable", note: "暂无数据" } }),
-        tile({ label: "GPU 功耗", value: isNum(desktop.gpu_power_w) ? `${fmtNum(desktop.gpu_power_w, 1)} W` : null, miss: { kind: "unavailable", note: "暂无数据" } }),
-      ));
-    } else {
-      gpuChildren.push(missing({ kind: "not_collected", gap: roles.includes("desktop") ? "gpu.multi" : "gpu.non_desktop" }));
-    }
+    const rows = liveGpus.length ? liveGpus : gpus.map((g) => ({
+      id: g.pci_slot || g.card, name: g.name, pci: g.pci_slot, driver: g.driver,
+      util_pct: null, vram_used_bytes: null, vram_total_bytes: g.vram_total_bytes, temp_c: null, power_w: null,
+    }));
+    gpuChildren.push(tiles(...rows.slice(0, 4).map((d) => tile({
+      label: d.name || d.pci || d.id || "GPU",
+      value: isNum(d.util_pct) ? fmtPct(d.util_pct) : null,
+      sub: [d.pci, isNum(d.vram_total_bytes) ? fmtBytes(d.vram_total_bytes) : null].filter(Boolean).join(" · ") || null,
+      miss: { kind: "unavailable", note: "当前驱动未提供实时指标" },
+    }))));
     children.push(h("div", { class: "role-sub" }, h("h4", null, "GPU 算力摘要"), ...gpuChildren));
   }
-  children.push(h("div", { class: "role-sub" },
-    h("h4", null, "虚拟机运行状态"),
-    missing({ kind: "not_collected", gap: "compute.vms" }),
-  ));
+  const vms = Array.isArray(data.vms) ? data.vms : [];
+  let vmBlock;
+  if (data.vms_available) {
+    if (vms.length) {
+      const rows = vms.map((v) => h(
+        "tr", null,
+        h("td", { class: "mono" }, v.name || "—"),
+        h("td", null, /running/i.test(String(v.state)) ? pill("ok", v.state) : /shut|stop/i.test(String(v.state)) ? pill("", v.state) : pill("warn", v.state || "unknown")),
+        h("td", { class: "r num" }, isNum(v.vcpu) ? fmtInt(v.vcpu) : "—"),
+        h("td", { class: "r num" }, isNum(v.memory_bytes) ? fmtBytes(v.memory_bytes) : "—"),
+        h("td", { class: "small" }, v.backend || data.vms_backend || "—"),
+      ));
+      vmBlock = h("div", { class: "table-wrap glass-inset" },
+        h("table", { class: "table" },
+          h("thead", null, h("tr", null,
+            h("th", null, "虚拟机"), h("th", null, "状态"), h("th", { class: "r" }, "vCPU"),
+            h("th", { class: "r" }, "内存"), h("th", null, "后端"),
+          )),
+          h("tbody", null, ...rows),
+        ));
+    } else {
+      vmBlock = emptyBlock(`虚拟化后端 ${data.vms_backend || ""} 已检测，但当前没有虚拟机`);
+    }
+  } else {
+    vmBlock = emptyBlock("未检测到 libvirt / Incus 虚拟化后端");
+  }
+  children.push(h("div", { class: "role-sub" }, h("h4", null, "虚拟机运行状态"), vmBlock));
   return children;
 }
 
@@ -272,10 +359,32 @@ function proxySection(data) {
       ),
     ));
   }
-  children.push(h("div", { class: "role-sub" },
-    h("h4", null, "上游节点延迟"),
-    missing({ kind: "not_collected", gap: "proxy.upstream_latency" }),
-  ));
+  const upstreams = Array.isArray(data.upstreams) ? data.upstreams : null;
+  let upstreamBlock;
+  if (data.upstreams_available && upstreams) {
+    upstreamBlock = upstreams.length
+      ? h("div", { class: "table-wrap glass-inset" },
+        h("table", { class: "table" },
+          h("thead", null, h("tr", null,
+            h("th", null, "代理 / 节点"), h("th", null, "类型"), h("th", null, "存活"),
+            h("th", { class: "r" }, "链路延迟"), h("th", null, "最近测速"),
+          )),
+          h("tbody", null, ...upstreams.map((u) => h(
+            "tr", null,
+            h("td", { class: "mono" }, u.name || "—"),
+            h("td", null, chip(u.type || "—")),
+            h("td", null, u.alive ? pill("ok", "存活") : pill("crit", "不可用")),
+            h("td", { class: "r num" }, isNum(u.delay_ms) ? `${fmtNum(u.delay_ms, 1)} ms` : "—"),
+            h("td", { class: "small" }, u.last_tested_at || "—"),
+          ))),
+        ))
+      : emptyBlock("代理控制器已连接，但未返回上游节点");
+  } else if (data.upstreams_source === "mihomo_api" || data.upstreams_error) {
+    upstreamBlock = missing({ kind: "unavailable", note: `上游延迟不可用：${data.upstreams_error || "控制器不可达"}` });
+  } else {
+    upstreamBlock = emptyBlock("当前代理服务未提供上游延迟接口（例如 Hysteria2 traffic API 无延迟字段）");
+  }
+  children.push(h("div", { class: "role-sub" }, h("h4", null, "上游节点延迟（真实代理链路）"), upstreamBlock));
   return children;
 }
 

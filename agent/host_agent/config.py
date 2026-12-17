@@ -90,6 +90,8 @@ class MonitoringConfig:
     profiles: Tuple[str, ...] = ("common",)
     host_class: str = "bare-metal"
     parent_host: Optional[str] = None
+    location: Optional[str] = None
+    zone: Optional[str] = None
     public_egress_interfaces: Tuple[str, ...] = ()
     ignored_total_net_prefixes: Tuple[str, ...] = ("tailscale", "wg")
     storage_dir: str = "/var/lib/host-agent"
@@ -129,6 +131,8 @@ class MonitoringConfig:
             profiles=tuple(str(p) for p in data.get("profiles", ("common",))),
             host_class=str(data.get("host_class", "bare-metal")),
             parent_host=_optional_str(data.get("parent_host")),
+            location=_optional_str(data.get("location")),
+            zone=_optional_str(data.get("zone")),
             public_egress_interfaces=tuple(str(i) for i in data.get("public_egress_interfaces", ())),
             ignored_total_net_prefixes=tuple(
                 str(i) for i in data.get("ignored_total_net_prefixes", ("tailscale", "wg"))

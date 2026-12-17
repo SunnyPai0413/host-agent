@@ -133,7 +133,7 @@ class DesktopCollector:
         self._last_usb: Optional[Set[Tuple[str, str, str]]] = None
 
     def collect_fast(self, ctx: CollectorContext, snap: TickSnapshot) -> None:
-        # 1. CPU 平均频率（仅内存不落盘）
+        # CPU 平均频率（仅内存不落盘）；GPU 由独立硬件驱动采集器负责。
         freqs: List[float] = []
         cpu_dir = snap.sys_root / "devices/system/cpu"
         if cpu_dir.is_dir():
@@ -145,23 +145,8 @@ class DesktopCollector:
         if cpu_mhz is not None:
             ctx.record_metric("cpu.freq_mhz", cpu_mhz, snap.ts)
 
-        # 2. GPU 利用率 / 显存 / 频率
-        gpu = read_gpu_metrics(snap.sys_root, ctx.tool("nvidia-smi"))
-        if gpu["util_pct"] is not None:
-            ctx.record_metric("gpu.util_pct", gpu["util_pct"], snap.ts)
-        if gpu["vram_used_bytes"] is not None:
-            ctx.record_metric("gpu.vram_used_bytes", gpu["vram_used_bytes"], snap.ts)
-        if gpu["freq_mhz"] is not None:
-            ctx.record_metric("gpu.freq_mhz", gpu["freq_mhz"], snap.ts)
-
         ctx.patch_current("desktop", {
             "cpu_freq_mhz": round(cpu_mhz, 1) if cpu_mhz is not None else None,
-            "gpu_util_pct": gpu["util_pct"],
-            "gpu_vram_used_bytes": gpu["vram_used_bytes"],
-            "gpu_vram_total_bytes": gpu["vram_total_bytes"],
-            "gpu_freq_mhz": gpu["freq_mhz"],
-            "gpu_temp_c": gpu["temp_c"],
-            "gpu_power_w": gpu["power_w"],
             "ts": int(snap.ts),
         })
 
@@ -169,14 +154,7 @@ class DesktopCollector:
         now = time.time()
         sys_root = Path("/sys")
 
-        # 1. GPU 温度/功耗
-        gpu = read_gpu_metrics(sys_root, ctx.tool("nvidia-smi"))
-        if gpu["temp_c"] is not None:
-            ctx.record_metric("temp.gpu_c", gpu["temp_c"], now)
-        if gpu["power_w"] is not None:
-            ctx.record_metric("power.gpu_w", gpu["power_w"], now)
-
-        # 2. 风扇转速（仅内存不落盘）
+        # 1. 风扇转速（仅内存不落盘）；GPU 温度/功耗由独立 GPU 采集器负责。
         fans: Dict[str, int] = {}
         hm_dir = sys_root / "class/hwmon"
         if hm_dir.is_dir():
@@ -229,7 +207,5 @@ class DesktopCollector:
         ctx.patch_current("desktop", {
             "fans_rpm": fans or None,
             "battery": bat,
-            "gpu_temp_c": gpu["temp_c"],
-            "gpu_power_w": gpu["power_w"],
             "ts": int(now),
         })

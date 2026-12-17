@@ -1,6 +1,7 @@
 """Generic systemd service/timer status, optional NixOS deployment state, and optional ACME certificates."""
 
 from datetime import datetime, timezone
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -10,6 +11,124 @@ from typing import Any, Dict, List, Optional
 from .base import CollectorContext, read_text_safe, run_readonly_cmd
 
 DEFAULT_WATCHED_UNITS = ("host-agent.service",)
+
+
+def _decode_proc_addr(hex_addr: str, family: str) -> Optional[str]:
+    try:
+        addr_hex, port_hex = hex_addr.split(":")
+        port = int(port_hex, 16)
+    except (ValueError, AttributeError):
+        return None
+    try:
+        raw = bytes.fromhex(addr_hex)
+        if family == "inet" and len(raw) == 4:
+            ip = ipaddress.IPv4Address(raw[::-1])
+        elif family == "inet6" and len(raw) == 16:
+            ip = ipaddress.IPv6Address(b"".join(raw[i:i + 4][::-1] for i in range(0, 16, 4)))
+        else:
+            return None
+    except ValueError:
+        return None
+    return f"{ip}:{port}"
+
+
+def _unit_from_cgroup(pid: str, proc_root: Path) -> Optional[str]:
+    txt = read_text_safe(proc_root / pid / "cgroup") or ""
+    for line in txt.splitlines():
+        if ":" not in line:
+            continue
+        path = line.split(":", 2)[-1]
+        parts = [p for p in path.split("/") if p]
+        for part in reversed(parts):
+            if part.endswith(".service"):
+                return part
+    return None
+
+
+def _process_socket_owners(proc_root: Path = Path("/proc")) -> Dict[str, Dict[str, Any]]:
+    owners: Dict[str, Dict[str, Any]] = {}
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return owners
+    for p in entries:
+        if not p.name.isdigit():
+            continue
+        fd_dir = p / "fd"
+        try:
+            fds = list(fd_dir.iterdir())
+        except OSError:
+            continue
+        comm = (read_text_safe(p / "comm") or "").strip() or None
+        cmdline_raw = read_text_safe(p / "cmdline") or ""
+        cmdline = " ".join(part for part in cmdline_raw.split("\x00") if part).strip() or comm
+        unit = None
+        unit_loaded = False
+        for fd in fds:
+            try:
+                target = str(fd.readlink())
+            except OSError:
+                continue
+            if not target.startswith("socket:[") or not target.endswith("]"):
+                continue
+            inode = target[len("socket:["):-1]
+            if inode in owners:
+                continue
+            if not unit_loaded:
+                unit = _unit_from_cgroup(p.name, proc_root)
+                unit_loaded = True
+            owners[inode] = {
+                "pid": int(p.name),
+                "process": comm,
+                "cmdline": cmdline,
+                "unit": unit,
+            }
+    return owners
+
+
+def collect_listening_sockets(proc_root: Path = Path("/proc")) -> List[Dict[str, Any]]:
+    """Read listening TCP/UDP sockets from procfs and associate them with systemd units."""
+    sockets: List[Dict[str, Any]] = []
+    owners = _process_socket_owners(proc_root)
+    files = [
+        ("tcp", "inet", {"0A"}),
+        ("tcp6", "inet6", {"0A"}),
+        ("udp", "inet", {"07", "0A"}),
+        ("udp6", "inet6", {"07", "0A"}),
+    ]
+    for fname, family, states in files:
+        txt = read_text_safe(proc_root / "net" / fname)
+        if not txt:
+            continue
+        for line in txt.splitlines()[1:]:
+            cols = line.split()
+            if len(cols) < 10:
+                continue
+            local = cols[1]
+            state = cols[3]
+            if state not in states:
+                continue
+            try:
+                port = int(local.rsplit(":", 1)[1], 16)
+            except (ValueError, IndexError):
+                continue
+            addr = _decode_proc_addr(local, family)
+            if addr is None:
+                continue
+            inode = cols[9]
+            owner = owners.get(inode) or {}
+            sockets.append({
+                "protocol": fname,
+                "address": addr.rsplit(":", 1)[0],
+                "port": port,
+                "inode": inode,
+                "pid": owner.get("pid"),
+                "process": owner.get("process"),
+                "cmdline": owner.get("cmdline"),
+                "unit": owner.get("unit"),
+            })
+    sockets.sort(key=lambda s: (s.get("port") or 0, s.get("protocol") or "", s.get("address") or ""))
+    return sockets
 
 
 def _parse_systemctl_show_blocks(stdout: str) -> List[Dict[str, str]]:
@@ -82,11 +201,50 @@ def read_unit_cgroup_resources(cgroup_rel: str) -> Dict[str, Optional[int]]:
     }
 
 
+def _read_json_dict(path: Path) -> Optional[Dict[str, Any]]:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _read_git_ref(repo_dir: Optional[Path], ref_name: str) -> Optional[str]:
+    if repo_dir is None:
+        return None
+    git_dir = repo_dir / ".git"
+    if not git_dir.is_dir():
+        return None
+    loose = git_dir / "refs" / ref_name
+    try:
+        if loose.is_file():
+            val = loose.read_text(encoding="utf-8").strip()
+            if val:
+                return val
+    except OSError:
+        pass
+    try:
+        packed = git_dir / "packed-refs"
+        if packed.is_file():
+            for line in packed.read_text(encoding="utf-8").splitlines():
+                if line.startswith("#") or not line.strip():
+                    continue
+                parts = line.split()
+                if len(parts) == 2 and parts[1] == f"refs/{ref_name}":
+                    return parts[0]
+    except OSError:
+        pass
+    return None
+
+
 def collect_deployment_state(
     state_dir: Path,
     profile_link: Path = Path("/nix/var/nix/profiles/system"),
     current_system: Path = Path("/run/current-system"),
     booted_system: Path = Path("/run/booted-system"),
+    repo_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Read optional NixOS generation and deployment transaction state without modifying anything."""
     generation: Optional[int] = None
@@ -108,6 +266,7 @@ def collect_deployment_state(
             pending = {"phase": "unreadable"}
 
     latest_tx: Optional[Dict[str, Any]] = None
+    latest_tx_file: Optional[Path] = None
     blocked_count = 0
     tx_dir = state_dir / "transactions"
     if tx_dir.is_dir():
@@ -126,9 +285,40 @@ def collect_deployment_state(
                         pass
             if results:
                 results.sort(key=lambda x: x[0], reverse=True)
-                latest_tx = json.loads(results[0][1].read_text(encoding="utf-8"))
+                latest_tx_file = results[0][1]
+                latest_tx = json.loads(latest_tx_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pass
+    last_good_raw = _read_json_dict(state_dir / "last-good.json")
+    last_good: Dict[str, Any] = last_good_raw or {}
+    git_ref = _read_git_ref(repo_dir, "nixos-deploy/last-successful")
+    commit = None
+    commit_source = None
+    pending_doc = _read_json_dict(state_dir / "pending.json") or {}
+    if pending_doc.get("phase") == "committed" and isinstance(pending_doc.get("target"), str):
+        commit = pending_doc.get("target")
+        commit_source = "pending-committed"
+    elif isinstance(latest_tx, dict) and latest_tx.get("phase") == "committed" and isinstance(latest_tx.get("target"), str):
+        commit = latest_tx.get("target")
+        commit_source = "transaction"
+    elif git_ref:
+        commit = git_ref
+        commit_source = "last-successful-ref"
+    elif isinstance(last_good.get("revision"), str):
+        commit = last_good.get("revision")
+        commit_source = "last-good"
+    last_successful_commit = last_good.get("revision") if isinstance(last_good.get("revision"), str) else None
+    sync_phase = pending_doc.get("phase") if pending_doc else (latest_tx.get("phase") if isinstance(latest_tx, dict) else None)
+    sync_mode = pending_doc.get("mode") if pending_doc else (latest_tx.get("mode") if isinstance(latest_tx, dict) else None)
+    rollback_attempt = pending_doc.get("rollbackAttempt")
+    if rollback_attempt is None and isinstance(latest_tx, dict):
+        rollback_attempt = latest_tx.get("rollbackAttempt")
+    result_mtime = None
+    if latest_tx_file is not None:
+        try:
+            result_mtime = int(latest_tx_file.stat().st_mtime)
+        except OSError:
+            result_mtime = None
 
     status = "idle"
     if pending and pending.get("phase"):
@@ -161,6 +351,15 @@ def collect_deployment_state(
         "latest_phase": latest_tx.get("phase") if latest_tx else None,
         "latest_target": latest_tx.get("target") if latest_tx else None,
         "blocked_count": blocked_count,
+        "commit": commit,
+        "commit_source": commit_source,
+        "last_successful_commit": last_successful_commit,
+        "sync_phase": sync_phase,
+        "sync_mode": sync_mode,
+        "rollback_attempt": rollback_attempt,
+        "last_good": last_good or None,
+        "result_updated_at": result_mtime,
+        "pending_mode": pending_doc.get("mode") if pending_doc else None,
     }
 
 
@@ -214,6 +413,7 @@ class ServiceStatusCollector:
 
     def __init__(self):
         self._last_units: Dict[str, Tuple[str, str, str, int]] = {}
+        self._last_failed: Dict[str, bool] = {}
         self._last_deploy_sig: Optional[Tuple[Any, ...]] = None
         self._last_acme_fps: Dict[str, Optional[str]] = {}
 
@@ -287,17 +487,30 @@ class ServiceStatusCollector:
 
             sig = (active, sub, result, restarts)
             prev = self._last_units.get(uid)
+            prev_failed = self._last_failed.get(uid)
+            self._last_failed[uid] = is_failed
             if prev is not None and prev != sig:
                 prev_restarts = prev[3]
                 if restarts > prev_restarts:
                     delta_r = float(restarts - prev_restarts)
                     ctx.record_metric("service.restarts", delta_r, now, labels=lbl, sum_increment=delta_r)
-                sev = "error" if is_failed else ("warn" if restarts > prev_restarts else "info")
+                if prev_failed is not None and prev_failed != is_failed:
+                    ev_type = "service_failed" if is_failed else "service_recovered"
+                    sev = "error" if is_failed else "info"
+                elif is_failed:
+                    ev_type = "service_state_change"
+                    sev = "error"
+                elif restarts > prev_restarts:
+                    ev_type = "service_restarted"
+                    sev = "warn"
+                else:
+                    ev_type = "service_state_change"
+                    sev = "info"
                 ctx.store.record_event(
                     category="systemd",
                     severity=sev,
                     source=uid,
-                    event_type="state_change",
+                    event_type=ev_type,
                     message=f"{uid}: {prev[0]}/{prev[1]} -> {active}/{sub} (result={result}, restarts={restarts})",
                     details={
                         "prev_active": prev[0],
@@ -307,6 +520,7 @@ class ServiceStatusCollector:
                         "result": result,
                         "restarts": restarts,
                         "exit_code": exit_code,
+                        "healthy": not is_failed,
                     },
                     ts=int(now),
                 )
@@ -342,6 +556,17 @@ class ServiceStatusCollector:
             except ValueError:
                 pass
 
+        sockets = collect_listening_sockets()
+        sockets_by_unit: Dict[str, List[int]] = {}
+        for sock in sockets:
+            unit = sock.get("unit")
+            if unit and sock.get("port") is not None:
+                ports = sockets_by_unit.setdefault(unit, [])
+                if sock["port"] not in ports:
+                    ports.append(sock["port"])
+        for unit in units:
+            unit["listen_ports"] = sorted(sockets_by_unit.get(unit["unit"], []))
+
         payload = {
             "available": True,
             "units": units,
@@ -349,6 +574,7 @@ class ServiceStatusCollector:
             "ok_count": ok_count,
             "failed_count": failed_count,
             "failed_units": sorted(set(failed_dynamic)),
+            "listening_sockets": sockets,
             "ts": int(now),
         }
         ctx.update_current("systemd", payload)
@@ -360,7 +586,12 @@ class ServiceStatusCollector:
             return None
         state_dir = Path(dep_cfg.get("state_dir", "/var/lib/nixos-deploy"))
         profile_link = Path(dep_cfg.get("profile_link", "/nix/var/nix/profiles/system"))
-        data = collect_deployment_state(state_dir=state_dir, profile_link=profile_link)
+        repo_dir_raw = dep_cfg.get("repo_dir") or "/root/homelab-infra"
+        data = collect_deployment_state(
+            state_dir=state_dir,
+            profile_link=profile_link,
+            repo_dir=Path(repo_dir_raw),
+        )
         sig = (
             data.get("generation"),
             data.get("status"),

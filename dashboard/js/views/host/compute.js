@@ -37,7 +37,7 @@ function gpuCards(c) {
   for (const gpu of c.gpus) {
     const m = gpu.metrics;
     const head = h("div", { class: "disk-card-head" },
-      h("strong", { class: "disk-name" }, gpu.label || "GPU"),
+      h("strong", { class: "disk-name" }, gpu.name || gpu.label || "GPU"),
       gpu.pci ? h("span", { class: "chip" }, gpu.pci) : null,
       gpu.driver ? h("span", { class: "chip" }, gpu.driver) : null,
     );
@@ -48,19 +48,15 @@ function gpuCards(c) {
         tile({ label: "显存使用率", value: isNum(m.vramPct) ? fmtPct(m.vramPct) : null, sub: isNum(m.vramUsed) && isNum(m.vramTotal) ? `${fmtBytes(m.vramUsed)} / ${fmtBytes(m.vramTotal)}` : null, miss: { kind: "unavailable", note: "无采样" } }),
         tile({ label: "温度", value: isNum(m.tempC) ? fmtTemp(m.tempC) : null, miss: { kind: "unavailable", note: "无采样" } }),
         tile({ label: "功耗", value: isNum(m.powerW) ? `${m.powerW.toFixed(1)} W` : null, miss: { kind: "unavailable", note: "无采样" } }),
+        tile({ label: "频率", value: isNum(m.freqMhz) ? `${m.freqMhz.toFixed(0)} MHz` : null, miss: { kind: "unavailable", note: "无采样" } }),
       ));
     } else {
       body.append(tiles(
-        tile({ label: "显存容量", value: isNum(gpu.vramTotalInv) ? fmtBytes(gpu.vramTotalInv) : null, miss: { kind: "not_collected", note: "未采集" } }),
-        tile({ label: "实时指标", value: null, miss: { kind: "not_collected", gap: c.gpuGap, note: c.gpus.length > 1 ? "多卡无法一一对应实时指标" : "非 desktop 角色不采集 GPU 实时指标" } }),
+        tile({ label: "显存容量", value: isNum(gpu.vramTotalInv) ? fmtBytes(gpu.vramTotalInv) : null, miss: { kind: "unavailable", note: "未报告" } }),
+        tile({ label: "实时指标", value: null, miss: { kind: "unavailable", note: "当前驱动未提供实时指标" } }),
       ));
     }
     cards.push(h("div", { class: "pool-card glass-inset" }, head, body));
-  }
-  if (c.unidentifiedGpu) {
-    cards.push(h("div", { class: "smart-empty" },
-      "检测到多块 GPU，但实时指标仅对应首个有数据的设备：",
-      missing({ kind: "not_collected", gap: c.gpuGap })));
   }
   return h("div", { class: "storage-grid" }, cards);
 }
@@ -166,11 +162,7 @@ export function mount(container, hostCtx) {
       panel("温度与 hwmon 传感器", { iconName: "thermometer" }, tempTiles, sensorTable(c.sensors)),
     ];
     if (gpuVisible) {
-      panels.push(panel("GPU", { iconName: "zap" },
-        c.gpuGap && c.gpus.length > 1 && c.unidentifiedGpu
-          ? h("div", { class: "section-note" }, missing({ kind: "not_collected", gap: c.gpuGap }))
-          : null,
-        gpuCards(c)));
+      panels.push(panel("GPU", { iconName: "zap", sub: `${c.gpus.length} 块` }, gpuCards(c)));
     }
     keepScroll(() => replace(live, ...panels));
   }
@@ -202,14 +194,15 @@ export function mount(container, hostCtx) {
         series: pickSeries(payload, "mem.used_pct", "avg"),
         empty: { text: "该时间范围暂无内存历史数据" },
       });
+      const gpuLabel = (s) => s.labels?.gpu || s.label;
       lineChart(gpuUtilChart, {
         unit: "pct", timestamps: ts, stepSec: step, height: 150,
-        series: pickSeries(payload, "gpu.util_pct", "avg"),
+        series: pickSeries(payload, "gpu.util_pct", "avg").map((s) => ({ ...s, label: gpuLabel(s) })),
         empty: { text: "该时间范围暂无 GPU 利用率数据" },
       });
       lineChart(gpuVramChart, {
         unit: "bytes", timestamps: ts, stepSec: step, height: 150,
-        series: pickSeries(payload, "gpu.vram_used_bytes", "avg"),
+        series: pickSeries(payload, "gpu.vram_used_bytes", "avg").map((s) => ({ ...s, label: gpuLabel(s) })),
         empty: { text: "该时间范围暂无 GPU 显存数据" },
       });
       lineChart(tempChart, {
