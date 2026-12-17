@@ -4,52 +4,53 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Host Agent Dashboard</title>
-  <link rel="stylesheet" href="./style.css">
+  <script>
+    // Apply the persisted theme before the first paint so switching themes never flashes.
+    (function () {
+      var theme = "dark";
+      try {
+        var prefs = JSON.parse(localStorage.getItem("host-agent-dashboard:prefs:v1") || "{}");
+        if (prefs.theme === "dark" || prefs.theme === "light") {
+          theme = prefs.theme;
+        } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+          theme = "light";
+        }
+      } catch (_) { /* storage unavailable */ }
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+  <link rel="stylesheet" href="./css/tokens.css">
+  <link rel="stylesheet" href="./css/base.css">
+  <link rel="stylesheet" href="./css/components.css">
+  <link rel="stylesheet" href="./css/views.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <h1 id="brandTitle">Host Agent Dashboard</h1>
-      <span id="brandSubtitle" class="subtitle">去中心化直连 · 多精度本地历史监控</span>
-    </div>
-    <nav class="nav-tabs" aria-label="主视图切换">
-      <button id="navOverview" class="tab-btn active" type="button">全局概览</button>
-      <button id="navDetail" class="tab-btn" type="button">主机详情</button>
-      <button id="navDcg" class="tab-btn" type="button" hidden>
-        DCG 审批队列 <span class="badge" id="navDcgBadge">0</span>
-      </button>
-    </nav>
-    <div class="controls">
-      <span id="lastUpdated" class="muted-note">尚未刷新</span>
-      <label class="auto-refresh">
-        <input type="checkbox" id="autoRefreshToggle" checked>
-        <span>自动刷新 (10s)</span>
-      </label>
-      <button id="refreshBtn" class="btn btn-primary" type="button">立即刷新</button>
-    </div>
-  </header>
+  <div class="app">
+    <aside class="sidebar glass" aria-label="侧边导航">
+      <div class="brand">
+        <div class="brand-mark" id="brandMark" aria-hidden="true"></div>
+        <div class="brand-text">
+          <div class="brand-title" id="brandTitle">Host Agent</div>
+          <div class="brand-sub">去中心化监控</div>
+        </div>
+      </div>
+      <nav class="nav" id="nav" aria-label="主导航"></nav>
+      <div class="sidebar-foot" id="sidebarFoot">多精度本地历史 · 直连</div>
+    </aside>
 
-  <main class="container">
-    <div id="viewOverview"></div>
-    <div id="viewDetail" hidden></div>
-    <div id="viewDcg" hidden></div>
-  </main>
-
-  <dialog id="previewDialog" class="modal">
-    <div class="modal-header">
-      <h3 id="previewTitle">完整命令预览</h3>
-      <button id="previewCloseBtn" class="btn btn-ghost" type="button">关闭</button>
+    <div class="main">
+      <header class="topbar glass">
+        <div class="topbar-title">
+          <h1 id="pageTitle">全局概览</h1>
+          <div class="crumb" id="pageCrumb">所有主机 · 实时状态</div>
+        </div>
+        <div class="topbar-tools" id="topbarTools"></div>
+      </header>
+      <main id="view" class="view"></main>
     </div>
-    <div class="modal-body">
-      <dl class="meta-list" id="previewMeta"></dl>
-      <label class="code-label">原始完整命令</label>
-      <pre id="previewCommand" class="code-block"></pre>
-    </div>
-    <div class="modal-footer" id="previewActions"></div>
-  </dialog>
+  </div>
 
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
-
-  <script type="module" src="./app.js"></script>
+  <div id="dialog-root"></div>
+  <script type="module" src="./js/app.js"></script>
 </body>
 </html>
