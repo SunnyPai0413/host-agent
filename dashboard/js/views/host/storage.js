@@ -1,7 +1,7 @@
 // Host detail · Storage tab: ZFS pools, mounts, physical disks and SMART entry points.
 
 import {
-  adaptStorage, DISK_TYPE_LABEL, smartStatusInfo,
+  adaptStorage, diskTypeLabel, smartStatusInfo,
 } from "../../core/adapt.js";
 import { h, keepScroll, replace } from "../../core/dom.js";
 import {
@@ -9,14 +9,14 @@ import {
 } from "../../core/format.js";
 import { pickSeries } from "../../core/history.js";
 import { levelHigh, THRESHOLDS } from "../../core/status.js";
-import { isRenderable } from "../../core/visibility.js";
+import { hasText, isRenderable } from "../../core/visibility.js";
 import {
   chip, dataTable, panel, pill, progress, tile, tiles,
 } from "../../ui/components.js";
 import { lineChart } from "../../ui/charts.js";
 
 function poolHealthPill(health) {
-  if (!health) return null;
+  if (!hasText(health)) return null;
   const hStr = String(health).toUpperCase();
   if (hStr === "ONLINE") return pill("ok", "ONLINE");
   if (["DEGRADED", "FAULTED", "UNAVAIL", "REMOVED"].includes(hStr)) return pill("crit", hStr);
@@ -32,11 +32,11 @@ function smartHealthNode(disk) {
 function vdevList(vdevs) {
   const table = dataTable([
     { label: "vdev", className: "mono", value: (v) => v.name || null },
-    { label: "类型", value: (v) => (v.type ? chip(v.type) : null) },
+    { label: "类型", value: (v) => (hasText(v.type) ? chip(v.type) : null) },
     {
       label: "状态",
       value: (v) => {
-        if (!v.state) return null;
+        if (!hasText(v.state)) return null;
         return String(v.state).toUpperCase() === "ONLINE" ? pill("ok", v.state) : pill("crit", v.state);
       },
     },
@@ -51,9 +51,9 @@ function raidList(raid) {
   if (!raid || !raid.length) return null;
   const items = raid.map((a) => {
     const children = [h("strong", { class: "mono" }, a.name)];
-    if (a.level) children.push(chip(a.level));
+    if (hasText(a.level)) children.push(chip(a.level));
     if (a.degraded) children.push(pill("crit", "降级"));
-    else if (a.state) children.push(pill("ok", a.state));
+    else if (hasText(a.state)) children.push(pill("ok", a.state));
     if (a.devices && a.devices.length) {
       children.push(h("span", { class: "small muted grow" },
         a.devices.map((d) => `${d.name}${d.state === "failed" ? "(F)" : ""}`).join(" · ")));
@@ -76,7 +76,8 @@ function mirrorList(mirrors) {
       label: "状态",
       value: ([, m]) => {
         if (m.running) return pill("info", "同步中");
-        if (m.result || m.active_state) return pill(m.result === "success" ? "ok" : "warn", m.active_state || m.result);
+        const status = hasText(m.active_state) ? m.active_state : (hasText(m.result) ? m.result : null);
+        if (status) return pill(m.result === "success" ? "ok" : "warn", status);
         return null;
       },
     },
@@ -179,12 +180,6 @@ function diskLatencyText(disk) {
 function diskCards(storage, openSmart) {
   if (!storage.disks.length) return null;
   return h("div", { class: "storage-grid" }, ...storage.disks.map((disk) => {
-    const card = h("article", {
-      class: `disk-card glass-inset ${disk.level === "warn" || disk.level === "crit" ? `lv-${disk.level}` : ""}`,
-      tabindex: "0",
-      role: "button",
-      "aria-label": `打开 ${disk.name} 磁盘详情`,
-    });
     const metaItem = (k, v) => {
       if (!isRenderable(v)) return null;
       return h("div", null, h("span", { class: "k" }, k), h("span", { class: "v" }, v));
@@ -196,10 +191,15 @@ function diskCards(storage, openSmart) {
       metaItem("SMART 健康", smartHealthNode(disk)),
     ].filter(Boolean);
     const subtitle = [disk.model || null, isNum(disk.sizeBytes) ? fmtBytes(disk.sizeBytes) : null].filter(isRenderable).join(" · ");
-    card.append(
+    const card = h("article", {
+      class: `disk-card glass-inset ${disk.level === "warn" || disk.level === "crit" ? `lv-${disk.level}` : ""}`,
+      tabindex: "0",
+      role: "button",
+      "aria-label": `打开 ${disk.name} 磁盘详情`,
+    },
       h("div", { class: "disk-card-head" },
         h("strong", { class: "disk-name" }, disk.name),
-        disk.type && disk.type !== "unknown" ? chip(DISK_TYPE_LABEL[disk.type] || disk.type) : null,
+        chip(diskTypeLabel(disk.type)),
       ),
       subtitle ? h("div", { class: "small muted" }, subtitle) : null,
       items.length ? h("div", { class: "disk-meta" }, ...items) : null,

@@ -8,14 +8,14 @@ import { h, replace } from "../../core/dom.js";
 import {
   fmtAgo, fmtBytes, fmtDateTime, fmtDuration, fmtInt, fmtNum, fmtShortHash, isNum,
 } from "../../core/format.js";
-import { queryHistory, rangeOf } from "../../core/history.js";
+import { queryHistory, rangeOf, TAB_HISTORY_METRICS, historyTabsFromPayload } from "../../core/history.js";
 import { on, state } from "../../core/store.js";
 import {
   chip, emptyBlock, icon, pill, roleChip, toast as defaultToast,
 } from "../../ui/components.js";
 import { HOST_TABS } from "../../core/router.js";
 import { deploymentStatusInfo } from "../../core/status.js";
-import { isRenderable } from "../../core/visibility.js";
+import { hasText, isRenderable } from "../../core/visibility.js";
 import * as overviewTab from "./overview.js";
 import * as computeTab from "./compute.js";
 import * as storageTab from "./storage.js";
@@ -83,6 +83,10 @@ export function mountHostDetail(root, ctx) {
   let activeTabKey = HOST_TABS.includes(ctx.route.tab) ? ctx.route.tab : "overview";
   let tabCtrl = null;
   let currentLoaded = Boolean(state.current.get(hostname));
+  let historyTabs = null;
+  let historyProbeDone = false;
+  let historyProbeLoading = false;
+  let historyProbe = { range: null, at: 0 };
 
   const heroEl = h("section", { class: "host-hero glass" });
   const tabsEl = h("nav", { class: "tabs glass host-tabs", role: "tablist", "aria-label": "主机详情标签" });
@@ -127,15 +131,14 @@ export function mountHostDetail(root, ctx) {
   });
 
   function tabAvailability() {
-    if (!currentLoaded) {
-      const model = getModel();
+    if (!currentLoaded || !historyProbeDone) {
       return {
         overview: true,
         compute: true,
         storage: true,
         network: true,
         services: true,
-        roles: model.roles.length > 0,
+        roles: true,
       };
     }
     return hostTabsAvailability({
@@ -143,7 +146,33 @@ export function mountHostDetail(root, ctx) {
       cur: getCur(),
       inv: getInv(),
       services: getServices(),
+      history: historyTabs,
     });
+  }
+
+  async function refreshHistoryTabs(force = false) {
+    if (destroyed || historyProbeLoading) return;
+    const range = rangeOf(prefs.range);
+    if (!force && historyProbe.range === range.key && Date.now() - historyProbe.at < 30000) {
+      return;
+    }
+    historyProbeLoading = true;
+    try {
+      const payload = await queryHistory(node, TAB_HISTORY_METRICS, range, "avg,max,min,sum");
+      if (destroyed) return;
+      historyTabs = historyTabsFromPayload(payload);
+      historyProbe = { range: range.key, at: Date.now() };
+    } catch (_) {
+      if (destroyed) return;
+      historyTabs = historyTabs || {};
+      historyProbe = { range: null, at: 0 };
+    } finally {
+      historyProbeLoading = false;
+      if (!destroyed) {
+        historyProbeDone = true;
+        renderTabs();
+      }
+    }
   }
 
   function heroItem(iconName, label, valueNode) {
@@ -202,7 +231,7 @@ export function mountHostDetail(root, ctx) {
     const deployParts = [];
     if (info.deployGeneration !== null) deployParts.push(`generation ${fmtInt(info.deployGeneration)}`);
     const deployInfo = deploymentStatusInfo({ status: info.deployStatus, status_reason: info.deployStatusReason });
-    if (deployInfo.key !== "unknown" && (info.deployStatus || info.deployStatusReason)) deployParts.push(deployInfo.label);
+    if (hasText(deployInfo.label) && (info.deployStatus || info.deployStatusReason)) deployParts.push(deployInfo.label);
     if (info.deployCommit) deployParts.push(fmtShortHash(info.deployCommit, 12));
     const deployNode = deployParts.length ? h("span", { title: info.deployCommit || "" }, deployParts.join(" · ")) : null;
 
@@ -427,6 +456,7 @@ export function mountHostDetail(root, ctx) {
   if (!tabCtrl) activateTab(activeTabKey);
   loadCurrent();
   loadInventory(false);
+  refreshHistoryTabs(false);
   if (activeTabKey === "services") loadServices(false, includeResources);
   startPolling();
 
@@ -438,6 +468,7 @@ export function mountHostDetail(root, ctx) {
       await loadCurrent();
       await loadInventory(false);
       if (activeTabKey === "services") await loadServices(true, includeResources);
+      refreshHistoryTabs(false);
       if (tabCtrl?.update) await tabCtrl.update();
       if (smart.isOpen()) await smart.update();
     },

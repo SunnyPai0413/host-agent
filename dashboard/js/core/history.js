@@ -34,6 +34,43 @@ function labelOf(series, key) {
   return key.split("|")[0];
 }
 
+// Representative history metrics for host-detail tabs. Used only to decide whether a tab
+// still has historical curves when the latest /current sample is missing.
+export const TAB_HISTORY_SPECS = {
+  compute: {
+    agg: "avg",
+    metrics: ["cpu.total_pct", "cpu.softirq_pct", "cpu.steal_pct", "mem.used_pct", "gpu.util_pct", "gpu.vram_used_bytes", "temp.cpu_c", "temp.gpu_c"],
+  },
+  storage: {
+    agg: "avg",
+    metrics: ["zfs.pool_used_pct", "fs.used_pct", "disk.dev_read_bps", "disk.dev_write_bps", "disk.dev_read_await_ms", "disk.dev_write_await_ms"],
+  },
+  network: {
+    agg: "avg",
+    metrics: ["net.total_rx_bps", "net.total_tx_bps", "net.public_rx_bps", "net.public_tx_bps", "net.iface_rx_bps", "net.iface_tx_bps", "wan.rtt_ms", "wan.loss_pct"],
+  },
+  services: {
+    agg: "sum",
+    metrics: ["service.up_sec", "service.down_sec", "service.restarts"],
+  },
+  roles: {
+    agg: "avg",
+    metrics: ["hysteria2.rx_bps", "hysteria2.tx_bps", "battery.pct", "battery.power_w"],
+  },
+};
+
+export const TAB_HISTORY_METRICS = [...new Set(
+  Object.values(TAB_HISTORY_SPECS).flatMap((spec) => spec.metrics),
+)];
+
+export function historyTabsFromPayload(payload) {
+  const out = {};
+  for (const [key, spec] of Object.entries(TAB_HISTORY_SPECS)) {
+    out[key] = spec.metrics.some((metric) => hasAnyValue(pickSeries(payload, metric, spec.agg)));
+  }
+  return out;
+}
+
 /** Extract series of one metric name from a columnar payload. */
 export function pickSeries(payload, metric, agg = "avg") {
   const out = [];

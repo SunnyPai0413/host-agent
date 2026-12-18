@@ -6,7 +6,7 @@ import {
   fmtBytes, fmtDateTime, fmtInt, fmtMbps, fmtMs, fmtNum, fmtPct, fmtRate, isNum, toMs,
 } from "../../core/format.js";
 import { monthPublicTraffic, pickSeries } from "../../core/history.js";
-import { isRenderable } from "../../core/visibility.js";
+import { hasText, isRenderable } from "../../core/visibility.js";
 import {
   chip, dataTable, panel, pill, tile, tiles,
 } from "../../ui/components.js";
@@ -26,7 +26,7 @@ function trafficText(rx, tx) {
 function familyCell(fam) {
   if (!fam) return null;
   const parts = [];
-  if (fam.state && String(fam.state).toLowerCase() !== "unknown") parts.push(fam.state);
+  if (hasText(fam.state)) parts.push(fam.state);
   if (isNum(fam.rttMs)) parts.push(fmtMs(fam.rttMs));
   if (isNum(fam.lossPct)) parts.push(fmtPct(fam.lossPct));
   return parts.length ? parts.join(" · ") : null;
@@ -111,10 +111,10 @@ function wanTable(wan) {
     {
       label: "接口 / 运营商",
       value: (line) => {
-        if (!line.interface && !line.provider) return null;
+        if (!hasText(line.interface) && !hasText(line.provider)) return null;
         return h("div", null,
-          line.interface ? h("div", { class: "mono small" }, line.interface) : null,
-          line.provider ? h("div", { class: "small muted" }, line.provider) : null,
+          hasText(line.interface) ? h("div", { class: "mono small" }, line.interface) : null,
+          hasText(line.provider) ? h("div", { class: "small muted" }, line.provider) : null,
         );
       },
     },
@@ -134,11 +134,11 @@ function wanTable(wan) {
 function tunnelsTable(tunnels) {
   if (!tunnels.length) return null;
   return dataTable([
-    { label: "类型", value: (t) => (t.type ? chip(t.type) : null) },
+    { label: "类型", value: (t) => (hasText(t.type) ? chip(t.type) : null) },
     {
       label: "名称 / 接口",
       value: (t) => {
-        const name = t.name || t.interface;
+        const name = hasText(t.name) ? t.name : (hasText(t.interface) ? t.interface : null);
         if (!name) return null;
         return h("span", null,
           h("strong", { class: "mono" }, name),
@@ -150,14 +150,14 @@ function tunnelsTable(tunnels) {
       label: "对端 / 端点",
       className: "small mono",
       value: (t) => {
-        const parts = [t.peer, t.endpoint].filter(isRenderable);
+        const parts = [t.peer, t.endpoint].filter(hasText);
         return parts.length ? parts.join(" · ") : null;
       },
     },
     {
       label: "状态",
       value: (t) => {
-        if (!t.state) return null;
+        if (!hasText(t.state)) return null;
         const s = String(t.state);
         if (/online|connected|active/i.test(s)) return pill("ok", s);
         if (/down|offline|failed/i.test(s)) return pill("crit", s);
@@ -203,7 +203,7 @@ function routeSummary(routes) {
       className: "small",
       value: (r) => {
         const parts = [];
-        if (r.protocol) parts.push(r.protocol);
+        if (hasText(r.protocol)) parts.push(r.protocol);
         if (isNum(r.metric)) parts.push(`metric ${r.metric}`);
         return parts.length ? parts.join(" · ") : null;
       },
@@ -217,11 +217,11 @@ function routeSummary(routes) {
       label: "源 / 目标",
       className: "mono small",
       value: (r) => {
-        const parts = [r.src, r.dst].filter(isRenderable);
+        const parts = [r.src, r.dst].filter(hasText);
         return parts.length ? parts.join(" → ") : null;
       },
     },
-    { label: "动作", className: "small", value: (r) => r.action || null },
+    { label: "动作", className: "small", value: (r) => (hasText(r.action) ? r.action : null) },
     { label: "表", className: "mono small", value: (r) => (r.table != null ? String(r.table) : null) },
     { label: "fwmark", className: "mono small", value: (r) => r.fwmark || null },
     { label: "设备", className: "mono small", value: (r) => r.dev || r.iif || r.oif || null },

@@ -2,14 +2,15 @@
 // views consume the shapes returned below. Missing data is always `null` (never 0 / "").
 
 import { isNum, toMs } from "./format.js";
-import { hasEntries, hasItems, hasNumAny, hasText, hasTextAny } from "./visibility.js";
+import { hasEntries, hasItems, hasNumAny, hasText, textOrNull } from "./visibility.js";
 import { deploymentStatusInfo, evaluateHost, levelHigh, levelLow, THRESHOLDS } from "./status.js";
 
 const num = (v) => (isNum(v) ? v : null);
 const arr = (v) => (Array.isArray(v) ? v : []);
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 const boolOrNull = (v) => (typeof v === "boolean" ? v : null);
-const strOrNull = (v) => (typeof v === "string" && v ? v : null);
+const strOrNull = (v) => textOrNull(v);
+const strArr = (v) => arr(v).filter(hasText);
 
 // Maximum age (seconds) before a /current section counts as stale. Sections not listed never go stale.
 export const SECTION_MAX_AGE_SEC = {
@@ -101,10 +102,11 @@ function roleHasData(role, data, cur, inv) {
   return hasEntries(d);
 }
 
-export function hostTabsAvailability({ model, cur, inv, services, nowMs = Date.now() }) {
+export function hostTabsAvailability({ model, cur, inv, services, history = null, nowMs = Date.now() }) {
   const roles = (model && model.roles) || [];
   const c = obj(cur);
   const svc = obj(services);
+  const h = obj(history);
   const compute = adaptCompute(cur, inv, roles, nowMs, model);
   const storage = adaptStorage(cur, inv, nowMs);
   const network = adaptNetwork(cur, inv, nowMs);
@@ -117,13 +119,14 @@ export function hostTabsAvailability({ model, cur, inv, services, nowMs = Date.n
   const rolesData = adaptRoles(cur, roles);
   const servicesAvailable = servicesData.hasData
     || (model && (isNum(model.servicesOk) || isNum(model.servicesFailed) || model.deployStatus || model.deployStatusReason || model.dcgEnabled));
+  const hasHistory = (key) => Boolean(h && h[key]);
   return {
     overview: true,
-    compute: compute.hasData,
-    storage: storage.hasData,
-    network: network.hasData,
-    services: Boolean(servicesAvailable),
-    roles: roles.length > 0 && rolesData.some((r) => r.hasData),
+    compute: compute.hasData || hasHistory("compute"),
+    storage: storage.hasData || hasHistory("storage"),
+    network: network.hasData || hasHistory("network"),
+    services: Boolean(servicesAvailable) || hasHistory("services"),
+    roles: (roles.length > 0 && rolesData.some((r) => r.hasData)) || hasHistory("roles"),
   };
 }
 
@@ -132,18 +135,16 @@ export function hostTabsAvailability({ model, cur, inv, services, nowMs = Date.n
 // ---------------------------------------------------------------------------
 
 export function nodeZone(node) {
-  const raw = node.location ?? node.zone ?? node.az ?? node.availabilityZone;
-  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  return strOrNull(node.location ?? node.zone ?? node.az ?? node.availabilityZone);
 }
 
 function summaryLocation(s) {
   if (!s) return null;
-  const raw = s.zone ?? s.location;
-  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  return strOrNull(s.zone ?? s.location);
 }
 
 export function rolesOf(profiles) {
-  return arr(profiles).filter((p) => p !== "common");
+  return arr(profiles).filter((p) => p !== "common" && hasText(p));
 }
 
 /**
@@ -159,7 +160,7 @@ export function adaptHostModel(node, latest, lastGood, inv) {
   const profiles = s ? arr(s.profiles) : [];
   const m = {
     name: node.hostname,
-    domain: node.domain || null,
+    domain: strOrNull(node.domain),
     node,
     state,
     error: latest && !latest.ok ? latest.error : null,
@@ -167,11 +168,11 @@ export function adaptHostModel(node, latest, lastGood, inv) {
     stale: state === "unreachable" && Boolean(s),
     collectedAt: src ? src.fetchedAt : null,
     zone: nodeZone(node) || summaryLocation(s),
-    location: s && typeof s.location === "string" && s.location.trim() ? s.location.trim() : nodeZone(node),
+    location: strOrNull(s && s.location) || nodeZone(node),
     profiles,
     roles: rolesOf(profiles),
-    hostClass: s ? s.host_class : null,
-    parentHost: s ? s.parent_host || null : null,
+    hostClass: s ? strOrNull(s.host_class) : null,
+    parentHost: s ? strOrNull(s.parent_host) : null,
     uptimeSec: s ? num(s.uptime_sec) : null,
     cpuPct: s ? num(s.cpu_pct) : null,
     cpuCores: s ? num(s.cpu_cores) : null,
@@ -189,19 +190,19 @@ export function adaptHostModel(node, latest, lastGood, inv) {
     ssdLifePct: s ? num(s.min_ssd_life_pct) : null,
     servicesOk: s ? num(s.services_ok) : null,
     servicesFailed: s ? num(s.services_failed) : null,
-    deployStatus: s ? s.deployment_status || null : null,
+    deployStatus: s ? strOrNull(s.deployment_status) : null,
     deployStatusReason: s ? strOrNull(s.deployment_status_reason) : null,
     deployGeneration: s ? num(s.deployment_generation) : null,
-    deployCommit: s && typeof s.deployment_commit === "string" ? s.deployment_commit : null,
+    deployCommit: s ? strOrNull(s.deployment_commit) : null,
     deployTargetCommit: s ? strOrNull(s.deployment_target_commit) : null,
     deployTargetBlocked: s ? boolOrNull(s.deployment_target_blocked) : null,
     dcgEnabled: Boolean((s && s.dcg_enabled === true) || node.dcgEnabled === true),
     dcgPending: s ? num(s.dcg_pending_count) : null,
     dcgActive: s ? num(s.dcg_active_count) : null,
-    inventoryHash: s ? s.inventory_hash || null : null,
-    kernel: inv && inv.board ? inv.board.kernel || null : null,
-    arch: inv && inv.board ? inv.board.arch || null : null,
-    osVersion: inv && inv.board ? inv.board.os_pretty_name || inv.board.os_version || null : null,
+    inventoryHash: s ? strOrNull(s.inventory_hash) : null,
+    kernel: inv && inv.board ? strOrNull(inv.board.kernel) : null,
+    arch: inv && inv.board ? strOrNull(inv.board.arch) : null,
+    osVersion: inv && inv.board ? strOrNull(inv.board.os_pretty_name) || strOrNull(inv.board.os_version) : null,
   };
   if (isNum(m.storageUsed) && isNum(m.storageTotal) && m.storageTotal > 0) {
     m.storagePct = (m.storageUsed / m.storageTotal) * 100;
@@ -221,8 +222,8 @@ export function adaptInfo(model, cur, inv) {
   const i = obj(inv);
   const cpuInv = obj(i.cpu);
   const board = obj(i.board);
-  const boardText = [board.board_vendor, board.board_name].filter(Boolean).join(" ")
-    || [board.product_vendor, board.product_name].filter(Boolean).join(" ") || null;
+  const boardText = [board.board_vendor, board.board_name].filter(hasText).join(" ")
+    || [board.product_vendor, board.product_name].filter(hasText).join(" ") || null;
   const dep = obj(c.deployment);
   return {
     hostname: model.name,
@@ -232,33 +233,33 @@ export function adaptInfo(model, cur, inv) {
     hostClass: model.hostClass,
     parentHost: model.parentHost,
     os: {
-      kernel: board.kernel || null, arch: board.arch || null,
-      name: board.os_name || null,
-      version: board.os_pretty_name || [board.os_name, board.os_version].filter(Boolean).join(" ") || null,
-      versionId: board.os_version_id || null,
-      buildId: board.os_build_id || null,
-      virtualization: board.virtualization || null,
+      kernel: strOrNull(board.kernel), arch: strOrNull(board.arch),
+      name: strOrNull(board.os_name),
+      version: strOrNull(board.os_pretty_name) || [board.os_name, board.os_version].filter(hasText).join(" ") || null,
+      versionId: strOrNull(board.os_version_id),
+      buildId: strOrNull(board.os_build_id),
+      virtualization: strOrNull(board.virtualization),
     },
     cpu: {
-      model: cpuInv.model || null,
+      model: strOrNull(cpuInv.model),
       physicalCores: num(cpuInv.physical_cores),
       threads: num(cpuInv.logical_threads) ?? num(obj(c.cpu).cores),
       sockets: num(cpuInv.sockets),
       maxMhz: num(cpuInv.max_mhz),
     },
-    board: { text: boardText, chipset: board.chipset || null, bios: [board.bios_vendor, board.bios_version].filter(Boolean).join(" ") || null },
+    board: { text: boardText, chipset: strOrNull(board.chipset), bios: [board.bios_vendor, board.bios_version].filter(hasText).join(" ") || null },
     memTotal: num(obj(i.memory).total_bytes) ?? num(obj(c.memory).total_bytes),
     gpus: arr(i.gpus).map((g) => ({
-      card: g.card, name: g.name || null, pciSlot: g.pci_slot || null,
-      vendorId: g.vendor_id || null, deviceId: g.device_id || null, driver: g.driver || null, vramTotal: num(g.vram_total_bytes),
+      card: strOrNull(g.card), name: strOrNull(g.name), pciSlot: strOrNull(g.pci_slot),
+      vendorId: strOrNull(g.vendor_id), deviceId: strOrNull(g.device_id), driver: strOrNull(g.driver), vramTotal: num(g.vram_total_bytes),
     })),
     location: model.location || null,
     zone: model.zone || null,
     uptimeSec: model.uptimeSec,
     deployGeneration: num(dep.generation) ?? model.deployGeneration,
-    deployStatus: dep.status || model.deployStatus,
+    deployStatus: strOrNull(dep.status) || model.deployStatus,
     deployStatusReason: strOrNull(dep.status_reason) || model.deployStatusReason || null,
-    deployCommit: dep.commit || model.deployCommit || null,
+    deployCommit: strOrNull(dep.commit) || model.deployCommit || null,
     deployTargetCommit: strOrNull(dep.target_commit) || model.deployTargetCommit || null,
     deployTargetBlocked: typeof dep.target_blocked === "boolean" ? dep.target_blocked : model.deployTargetBlocked,
     collectedAt: model.collectedAt,
@@ -302,13 +303,15 @@ export function adaptCompute(cur, inv, roles, nowMs = Date.now(), model = null) 
     if (!match && liveDevices.length === 1 && invGpus.length === 1 && !usedLive.has(0)) match = liveDevices[0];
     if (!match) match = liveDevices.find((d, di) => !usedLive.has(di) && (d.card === g.card || d.id === g.card));
     if (match) usedLive.add(liveDevices.indexOf(match));
+    const name = strOrNull(g.name) || strOrNull(match && match.name);
+    const card = strOrNull(g.card);
     gpus.push({
-      id: (match && match.id) || slot || g.card || `gpu${idx}`,
-      card: g.card || null,
-      label: g.name || (match && match.name) || g.card || null,
-      name: g.name || (match && match.name) || null,
-      pci: slot || (match && match.pci) || null,
-      driver: g.driver || (match && match.driver) || null,
+      id: (match && match.id) || slot || card || `gpu${idx}`,
+      card,
+      label: name || card || null,
+      name,
+      pci: strOrNull(slot) || strOrNull(match && match.pci),
+      driver: strOrNull(g.driver) || strOrNull(match && match.driver),
       vramTotalInv: num(g.vram_total_bytes) ?? (match ? num(match.vram_total_bytes) : null),
       metrics: metricsOf(match),
     });
@@ -316,13 +319,15 @@ export function adaptCompute(cur, inv, roles, nowMs = Date.now(), model = null) 
   liveDevices.forEach((d, idx) => {
     if (usedLive.has(idx)) return;
     const m = metricsOf(d);
+    const name = strOrNull(d.name);
+    const card = strOrNull(d.card);
     gpus.push({
-      id: d.id || d.card || `gpu${idx}`,
-      card: d.card || null,
-      label: d.name || d.card || (m ? "GPU" : null),
-      name: d.name || null,
-      pci: d.pci || null,
-      driver: d.driver || null,
+      id: d.id || card || `gpu${idx}`,
+      card,
+      label: name || card || (m ? "GPU" : null),
+      name,
+      pci: strOrNull(d.pci),
+      driver: strOrNull(d.driver),
       vramTotalInv: num(d.vram_total_bytes),
       metrics: m,
     });
@@ -370,7 +375,7 @@ export function adaptCompute(cur, inv, roles, nowMs = Date.now(), model = null) 
     stale: isSectionStale(c, "memory", nowMs) || (memFromSummary && summaryStale),
   };
   const sensors = arr(temps.sensors)
-    .map((s) => ({ chip: s.chip || null, label: s.label || null, tempC: num(s.temp_c) }))
+    .map((s) => ({ chip: strOrNull(s.chip), label: strOrNull(s.label), tempC: num(s.temp_c) }))
     .filter((s) => isNum(s.tempC));
   const maxTempC = num(temps.max_c) ?? (model ? num(model.tempC) : null);
   const pressureOut = {
@@ -411,6 +416,9 @@ export function diskType(name, invDisk, smartType = null) {
 
 export const DISK_TYPE_LABEL = { hdd: "HDD", ssd: "SATA SSD", nvme: "NVMe SSD", virtual: "虚拟磁盘", unknown: "未知类型" };
 export const DISK_IFACE_LABEL = { nvme: "NVMe", sata_sas: "SATA / SAS", virtio: "VirtIO" };
+export function diskTypeLabel(type) {
+  return type && type !== "unknown" ? strOrNull(DISK_TYPE_LABEL[type] || type) : null;
+}
 
 export function adaptStorage(cur, inv, nowMs = Date.now()) {
   const c = obj(cur);
@@ -423,9 +431,9 @@ export function adaptStorage(cur, inv, nowMs = Date.now()) {
   const pools = arr(storage.pools).filter((p) => p && hasText(p.name)).map((p) => ({
     name: p.name,
     sizeBytes: num(p.size_bytes), allocBytes: num(p.alloc_bytes), freeBytes: num(p.free_bytes),
-    usedPct: num(p.used_pct), health: p.health || null, scan: p.scan || null, scrubbing: Boolean(p.scrub_in_progress),
+    usedPct: num(p.used_pct), health: strOrNull(p.health), scan: strOrNull(p.scan), scrubbing: Boolean(p.scrub_in_progress),
     vdevs: arr(p.vdevs).filter((v) => v && hasText(v.name)).map((v) => ({
-      name: v.name, type: v.type || "disk", state: v.state || null,
+      name: v.name, type: strOrNull(v.type) || "disk", state: strOrNull(v.state),
       readErrors: num(v.read_errors), writeErrors: num(v.write_errors), cksumErrors: num(v.cksum_errors),
     })),
   }));
@@ -433,7 +441,7 @@ export function adaptStorage(cur, inv, nowMs = Date.now()) {
   const mounts = arr(fs.mounts)
     .filter((m) => m && hasText(m.mountpoint) && !(m.fstype === "zfs" && zfsPools.has(m.pool)))
     .map((m) => ({
-      mountpoint: m.mountpoint, source: m.source || null, fstype: m.fstype || null,
+      mountpoint: m.mountpoint, source: strOrNull(m.source), fstype: strOrNull(m.fstype),
       totalBytes: num(m.effective_bytes), usedBytes: num(m.used_bytes), usedPct: num(m.used_pct),
       counted: typeof m.counts_toward_global_capacity === "boolean" ? m.counts_toward_global_capacity : null,
     }));
@@ -461,18 +469,18 @@ export function adaptStorage(cur, inv, nowMs = Date.now()) {
       powerCycles: num(sm.power_cycle_count),
       collectedAt: num(sm.collected_at),
       lastAttemptAt: num(sm.last_attempt_at),
-      type: sm.type || null,
-      model: sm.model || null,
-      serial: sm.serial || null,
-      firmware: sm.firmware || null,
-      protocol: sm.protocol || null,
+      type: strOrNull(sm.type),
+      model: strOrNull(sm.model),
+      serial: strOrNull(sm.serial),
+      firmware: strOrNull(sm.firmware),
+      protocol: strOrNull(sm.protocol),
       rotationRate: num(sm.rotation_rate),
       hdd: sm.hdd && typeof sm.hdd === "object" ? sm.hdd : null,
       sata: sm.sata && typeof sm.sata === "object" ? sm.sata : null,
       nvme: sm.nvme && typeof sm.nvme === "object" ? sm.nvme : null,
       errorLog: sm.error_log && typeof sm.error_log === "object" ? sm.error_log : null,
-      stableId: sm.stable_id || null,
-      error: sm.error || null,
+      stableId: strOrNull(sm.stable_id),
+      error: strOrNull(sm.error),
     } : null;
     const tempThr = type === "hdd" ? THRESHOLDS.hddTemp : THRESHOLDS.ssdTemp;
     const levels = [];
@@ -484,14 +492,14 @@ export function adaptStorage(cur, inv, nowMs = Date.now()) {
     const level = levels.includes("crit") ? "crit" : levels.includes("warn") ? "warn" : null;
     return {
       name,
-      stableId: (d && d.id) || (smart && smart.stableId) || null,
-      model: (d && d.model) || (smart && smart.model) || null,
-      vendor: d ? d.vendor : null,
-      serial: (d && d.serial) || (smart && smart.serial) || null,
-      wwn: d ? d.wwn : null,
-      firmware: (d && d.firmware) || (smart && smart.firmware) || null,
+      stableId: strOrNull(d && d.id) || (smart && smart.stableId) || null,
+      model: strOrNull(d && d.model) || (smart && smart.model) || null,
+      vendor: d ? strOrNull(d.vendor) : null,
+      serial: strOrNull(d && d.serial) || (smart && smart.serial) || null,
+      wwn: d ? strOrNull(d.wwn) : null,
+      firmware: strOrNull(d && d.firmware) || (smart && smart.firmware) || null,
       sizeBytes: d ? num(d.size_bytes) : null,
-      iface: d ? d.interface : null,
+      iface: d ? strOrNull(d.interface) : null,
       rotational: d ? d.rotational : null,
       partitions: d ? arr(d.partitions) : [],
       type,
@@ -506,9 +514,9 @@ export function adaptStorage(cur, inv, nowMs = Date.now()) {
   });
 
   const raid = arr(storage.raid).filter((a) => a && hasText(a.name)).map((a) => ({
-    name: a.name, state: a.state || null, level: a.level || null, degraded: Boolean(a.degraded),
-    sync: a.sync || null,
-    devices: arr(a.devices).filter((d) => d && hasText(d.name)).map((d) => ({ name: d.name, index: d.index, state: d.state || "active" })),
+    name: a.name, state: strOrNull(a.state), level: strOrNull(a.level), degraded: Boolean(a.degraded),
+    sync: strOrNull(a.sync),
+    devices: arr(a.devices).filter((d) => d && hasText(d.name)).map((d) => ({ name: d.name, index: d.index, state: strOrNull(d.state) || "active" })),
   }));
   const arc = storage.arc ? {
     bytes: num(storage.arc.arc_bytes), maxBytes: num(storage.arc.arc_max_bytes),
@@ -561,16 +569,16 @@ export function adaptNetwork(cur, inv, nowMs = Date.now()) {
       errorsDelta: live ? num(live.errors_delta) : null, dropsDelta: live ? num(live.drops_delta) : null,
       isPublic: Boolean(live && live.is_public_egress),
       live: Boolean(live),
-      oper: nic ? nic.operstate : (addrInfo.operstate || null),
+      oper: strOrNull(nic ? nic.operstate : addrInfo.operstate),
       speedMbps: nic ? num(nic.speed_mbps) : null,
-      driver: nic ? nic.driver : null,
-      mac: nic ? nic.mac : (addrInfo.mac || null),
+      driver: strOrNull(nic ? nic.driver : null),
+      mac: strOrNull(nic ? nic.mac : addrInfo.mac),
       sfp: nic ? nic.sfp : null,
       addresses: arr(addrInfo.addresses)
         .filter((a) => a && hasText(a.local))
         .map((a) => ({
           family: a.family, local: a.local, prefixlen: num(a.prefixlen),
-          scope: a.scope || null, kind: a.kind || "lan",
+          scope: strOrNull(a.scope), kind: strOrNull(a.kind) || "lan",
           deprecated: Boolean(a.deprecated), temporary: Boolean(a.temporary), dynamic: Boolean(a.dynamic),
         })),
     };
@@ -583,55 +591,61 @@ export function adaptNetwork(cur, inv, nowMs = Date.now()) {
   const wan = mw ? {
     active: obj(mw.active),
     updatedAt: toMs(mw.updated_at),
-    lines: Object.entries(obj(mw.lines)).map(([name, l]) => ({
-      name, interface: l.interface || null, provider: l.provider || null,
-      carrier: typeof l.carrier === "boolean" ? l.carrier : null, pd: arr(l.pd),
-      v4: l.ipv4 ? { state: l.ipv4.state, rttMs: num(l.ipv4.rtt_ms), lossPct: num(l.ipv4.loss_pct) } : null,
-      v6: l.ipv6 ? { state: l.ipv6.state, rttMs: num(l.ipv6.rtt_ms), lossPct: num(l.ipv6.loss_pct) } : null,
+    lines: Object.entries(obj(mw.lines)).filter(([name]) => hasText(name)).map(([name, l]) => ({
+      name, interface: strOrNull(l.interface), provider: strOrNull(l.provider),
+      carrier: typeof l.carrier === "boolean" ? l.carrier : null, pd: strArr(l.pd),
+      v4: l.ipv4 ? { state: strOrNull(l.ipv4.state), rttMs: num(l.ipv4.rtt_ms), lossPct: num(l.ipv4.loss_pct) } : null,
+      v6: l.ipv6 ? { state: strOrNull(l.ipv6.state), rttMs: num(l.ipv6.rtt_ms), lossPct: num(l.ipv6.loss_pct) } : null,
     })),
   } : null;
 
   const routesRaw = obj(net.routes || gw.routes);
+  const routeFields = (r) => ({
+    gateway: strOrNull(r.gateway), dev: strOrNull(r.dev),
+    table: r.table != null && hasText(String(r.table)) ? String(r.table) : null,
+    protocol: strOrNull(r.protocol), metric: num(r.metric), prefsrc: strOrNull(r.prefsrc),
+  });
+  const ruleFields = (r) => ({
+    priority: num(r.priority), src: strOrNull(r.src), dst: strOrNull(r.dst), dev: strOrNull(r.dev),
+    table: r.table != null && hasText(String(r.table)) ? String(r.table) : null,
+    fwmark: strOrNull(r.fwmark), action: strOrNull(r.action), iif: strOrNull(r.iif), oif: strOrNull(r.oif),
+  });
   const routes = {
     default4: arr(routesRaw.default4).map((r) => ({
-      family: "ipv4", dst: r.dst || "default", gateway: r.gateway || null, dev: r.dev || null,
-      table: r.table || null, protocol: r.protocol || null, metric: num(r.metric), prefsrc: r.prefsrc || null,
+      family: "ipv4", dst: strOrNull(r.dst) || "default", ...routeFields(r),
     })),
     default6: arr(routesRaw.default6).map((r) => ({
-      family: "ipv6", dst: r.dst || "default", gateway: r.gateway || null, dev: r.dev || null,
-      table: r.table || null, protocol: r.protocol || null, metric: num(r.metric), prefsrc: r.prefsrc || null,
+      family: "ipv6", dst: strOrNull(r.dst) || "default", ...routeFields(r),
     })),
-    rules4: arr(routesRaw.rules4).map((r) => ({
-      priority: num(r.priority), src: r.src || null, dst: r.dst || null, dev: r.dev || null,
-      table: r.table || null, fwmark: r.fwmark || null, action: r.action || null, iif: r.iif || null, oif: r.oif || null,
-    })),
-    rules6: arr(routesRaw.rules6).map((r) => ({
-      priority: num(r.priority), src: r.src || null, dst: r.dst || null, dev: r.dev || null,
-      table: r.table || null, fwmark: r.fwmark || null, action: r.action || null, iif: r.iif || null, oif: r.oif || null,
-    })),
+    rules4: arr(routesRaw.rules4).map(ruleFields),
+    rules6: arr(routesRaw.rules6).map(ruleFields),
   };
   const tunnelsRaw = arr(net.tunnels && net.tunnels.length ? net.tunnels : gw.tunnels);
-  const tunnels = tunnelsRaw.map((t) => ({
-    type: t.type || "tunnel",
-    name: t.name || t.interface || "tunnel",
-    interface: t.interface || null,
-    peer: t.peer || null,
-    endpoint: t.endpoint || null,
-    allowedIps: arr(t.allowed_ips),
-    state: t.state || null,
-    lastHandshake: t.last_handshake ?? null,
-    rxBytes: num(t.rx_bytes),
-    txBytes: num(t.tx_bytes),
-    relay: t.relay || null,
-    self: Boolean(t.self),
-  }));
+  const tunnels = tunnelsRaw.map((t) => {
+    const name = strOrNull(t.name) || strOrNull(t.interface);
+    const iface = strOrNull(t.interface);
+    return {
+      type: strOrNull(t.type),
+      name: name || iface,
+      interface: iface,
+      peer: strOrNull(t.peer),
+      endpoint: strOrNull(t.endpoint),
+      allowedIps: strArr(t.allowed_ips),
+      state: strOrNull(t.state),
+      lastHandshake: t.last_handshake ?? null,
+      rxBytes: num(t.rx_bytes),
+      txBytes: num(t.tx_bytes),
+      relay: strOrNull(t.relay),
+      self: Boolean(t.self),
+    };
+  }).filter((t) => t.name || t.type || t.peer || t.endpoint || t.state);
 
-  const publicIpv4 = net.public_ipv4 || null;
-  const publicIpv6 = net.public_ipv6 || null;
-  const publicIpv4All = arr(net.public_ipv4_all);
-  const publicIpv6All = arr(net.public_ipv6_all);
-  const lanIps = arr(net.lan_ips);
-  const tailscaleIps = arr(net.tailscale_ips);
+  const publicIpv4 = strOrNull(net.public_ipv4);
+  const publicIpv6 = strOrNull(net.public_ipv6);
+  const publicIpv4All = strArr(net.public_ipv4_all);
+  const publicIpv6All = strArr(net.public_ipv6_all);
+  const lanIps = strArr(net.lan_ips);
+  const tailscaleIps = strArr(net.tailscale_ips);
   const totalRxBps = num(net.total_rx_bps);
   const totalTxBps = num(net.total_tx_bps);
   const publicRxBps = num(net.public_rx_bps);
@@ -645,7 +659,7 @@ export function adaptNetwork(cur, inv, nowMs = Date.now()) {
     interfaces: list,
     totalRxBps, totalTxBps,
     publicRxBps, publicTxBps,
-    egress: arr(net.public_egress_interfaces),
+    egress: strArr(net.public_egress_interfaces),
     stale: isSectionStale(c, "network", nowMs),
     wan,
     publicIpv4,
@@ -666,7 +680,7 @@ export function adaptServices(svc, cur) {
   const units = arr(sd.units).map((u) => {
     const r = u.resources && typeof u.resources === "object" ? u.resources : null;
     return {
-      unit: u.unit, active: u.active_state, sub: u.sub_state, result: u.result || null,
+      unit: strOrNull(u.unit), active: strOrNull(u.active_state), sub: strOrNull(u.sub_state), result: strOrNull(u.result),
       restarts: num(u.restarts), exitCode: num(u.exit_code), startTs: u.start_ts || null, healthy: u.healthy !== false,
       listenPorts: arr(u.listen_ports).map((p) => num(p)).filter(isNum),
       resources: r ? {
@@ -680,39 +694,39 @@ export function adaptServices(svc, cur) {
   const listeningSockets = arr(sd.listening_sockets)
     .filter((s) => s && (isNum(num(s.port)) || hasText(s.process) || hasText(s.unit) || hasText(s.address)))
     .map((s) => ({
-      protocol: s.protocol || null, address: s.address || null, port: num(s.port),
-      pid: num(s.pid), process: s.process || null, cmdline: s.cmdline || null, unit: s.unit || null,
+      protocol: strOrNull(s.protocol), address: strOrNull(s.address), port: num(s.port),
+      pid: num(s.pid), process: strOrNull(s.process), unit: strOrNull(s.unit),
     }));
   const hasDeployment = Object.keys(dep).length > 0;
   const acme = obj(obj(svc).acme || obj(cur).acme);
   const deployment = hasDeployment ? (() => {
       const statusInfo = deploymentStatusInfo(dep);
       return {
-        generation: num(dep.generation), status: dep.status || null,
+        generation: num(dep.generation), status: strOrNull(dep.status),
         statusReason: strOrNull(dep.status_reason),
         statusKey: statusInfo.key,
         statusLabel: statusInfo.label,
         statusLevel: statusInfo.level,
         statusPillLevel: statusInfo.pillLevel,
         statusIcon: statusInfo.icon,
-        pendingPhase: dep.pending_phase || null, pendingTarget: dep.pending_target || null,
-        latestPhase: dep.latest_phase || null, latestTarget: dep.latest_target || null,
+        pendingPhase: strOrNull(dep.pending_phase), pendingTarget: strOrNull(dep.pending_target),
+        latestPhase: strOrNull(dep.latest_phase), latestTarget: strOrNull(dep.latest_target),
         blockedCount: num(dep.blocked_count), rebootPending: Boolean(dep.reboot_pending),
-        currentSystem: dep.current_system || null,
-        commit: dep.commit || null,
-        commitSource: dep.commit_source || null,
+        currentSystem: strOrNull(dep.current_system),
+        commit: strOrNull(dep.commit),
+        commitSource: strOrNull(dep.commit_source),
         commitVerified: Boolean(dep.commit_verified),
         targetCommit: strOrNull(dep.target_commit),
         targetBlocked: boolOrNull(dep.target_blocked),
-        gitRefCommit: dep.git_ref_commit || null,
-        lastSuccessfulCommit: dep.last_successful_commit || null,
-        lastGoodCommit: dep.last_good_commit || null,
-        syncPhase: dep.sync_phase || null,
-        syncMode: dep.sync_mode || null,
+        gitRefCommit: strOrNull(dep.git_ref_commit),
+        lastSuccessfulCommit: strOrNull(dep.last_successful_commit),
+        lastGoodCommit: strOrNull(dep.last_good_commit),
+        syncPhase: strOrNull(dep.sync_phase),
+        syncMode: strOrNull(dep.sync_mode),
         rollbackAttempt: num(dep.rollback_attempt),
         lastGood: dep.last_good || null,
         resultUpdatedAt: num(dep.result_updated_at),
-        defaultSystem: dep.default_system || null,
+        defaultSystem: strOrNull(dep.default_system),
       };
     })() : null;
   const certs = arr(acme.certs).filter((c) => c && hasText(c.domain));
@@ -731,7 +745,7 @@ export function adaptServices(svc, cur) {
     units,
     okCount,
     failedCount,
-    failedUnits: arr(sd.failed_units),
+    failedUnits: strArr(sd.failed_units),
     timers: arr(sd.timers),
     listeningSockets,
     deployment,

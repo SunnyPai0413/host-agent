@@ -1,7 +1,7 @@
 // SMART disk detail dialog. Refreshes in place while open (scroll position is preserved).
 
 import {
-  adaptStorage, DISK_IFACE_LABEL, DISK_TYPE_LABEL, smartStatusInfo,
+  adaptStorage, DISK_IFACE_LABEL, diskTypeLabel, smartStatusInfo,
 } from "../../core/adapt.js";
 import { h, replace } from "../../core/dom.js";
 import {
@@ -124,7 +124,7 @@ export function createSmartDialog({ hostname, prefs, getCur, getInv, loadHistory
   function renderInfo(disk) {
     const sm = disk.smart;
     const iface = disk.iface ? (DISK_IFACE_LABEL[disk.iface] || (sm && sm.protocol)) : (sm && sm.protocol);
-    const typeLabel = disk.type && disk.type !== "unknown" ? (DISK_TYPE_LABEL[disk.type] || disk.type) : null;
+    const typeLabel = diskTypeLabel(disk.type);
     const protocol = [typeLabel, iface].filter(isRenderable).join(" · ") || null;
 
     let maxTempValue = sm ? sm.maxTempC : null;

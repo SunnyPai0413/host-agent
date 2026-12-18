@@ -29,6 +29,7 @@ export function emptyBlock(text) {
 // ---------------------------------------------------------------------------
 
 export function pill(level, text, iconName) {
+  if (!isRenderable(text)) return null;
   return h("span", { class: `pill ${level || ""}` }, iconName ? icon(iconName) : null, text);
 }
 
@@ -37,6 +38,7 @@ export function dot(level) {
 }
 
 export function chip(text, title) {
+  if (!isRenderable(text)) return null;
   return h("span", { class: "chip", title }, text);
 }
 

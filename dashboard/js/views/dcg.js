@@ -99,15 +99,15 @@ export function openDcgPreview(entry, kind, { showToast = defaultToast, onChange
 function renderEntryCard(entry, kind, opts) {
   const tags = h(
     "div", { class: "dcg-card-head" },
-    entry.hostname ? h("span", { class: "dcg-tag host" }, icon("server", 12), entry.hostname) : null,
-    entry.short_code ? h("span", { class: "dcg-tag code" }, `CODE ${entry.short_code}`) : null,
-    entry.full_hash ? h("span", { class: "dcg-tag hash" }, `HASH ${fmtShortHash(entry.full_hash, 12)}`) : null,
+    isRenderable(entry.hostname) ? h("span", { class: "dcg-tag host" }, icon("server", 12), entry.hostname) : null,
+    isRenderable(entry.short_code) ? h("span", { class: "dcg-tag code" }, `CODE ${entry.short_code}`) : null,
+    isRenderable(entry.full_hash) ? h("span", { class: "dcg-tag hash" }, `HASH ${fmtShortHash(entry.full_hash, 12)}`) : null,
     entry.single_use ? h("span", { class: "dcg-tag single" }, "single-use") : null,
   );
-  const reason = entry.reason ? h("div", { class: "dcg-reason" }, entry.reason) : null;
-  const command = entry.command ? h("pre", { class: "code dcg-command" }, entry.command) : null;
+  const reason = isRenderable(entry.reason) ? h("div", { class: "dcg-reason" }, entry.reason) : null;
+  const command = isRenderable(entry.command) ? h("pre", { class: "code dcg-command" }, entry.command) : null;
   const metaParts = [];
-  const scope = entry.cwd || entry.scope_path;
+  const scope = isRenderable(entry.cwd) ? entry.cwd : (isRenderable(entry.scope_path) ? entry.scope_path : null);
   if (scope) metaParts.push(`目录：${scope}`);
   if (isRenderable(entry.expires_at)) metaParts.push(`过期：${fmtDateTime(entry.expires_at)}`);
   const meta = metaParts.length ? h("span", { class: "dcg-meta" }, metaParts.join(" · ")) : null;

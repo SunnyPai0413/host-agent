@@ -6,7 +6,7 @@ import {
   fmtBytes, fmtDateTime, fmtInt, fmtNum, fmtPct, fmtRate, fmtTemp, isNum, toMs,
 } from "../../core/format.js";
 import { pickSeries } from "../../core/history.js";
-import { isRenderable } from "../../core/visibility.js";
+import { hasText, isRenderable } from "../../core/visibility.js";
 import {
   chip, dataTable, panel, pill, tile, tiles, ROLE_ICON, ROLE_LABEL,
 } from "../../ui/components.js";
@@ -19,7 +19,7 @@ function dateTimeOrNull(value) {
 function familyText(fam) {
   if (!fam) return null;
   const parts = [];
-  if (fam.state && String(fam.state).toLowerCase() !== "unknown") parts.push(fam.state);
+  if (hasText(fam.state)) parts.push(fam.state);
   if (isNum(fam.rtt_ms)) parts.push(fmtNum(fam.rtt_ms, 1) + " ms");
   if (isNum(fam.loss_pct)) parts.push(fmtNum(fam.loss_pct, 1) + "%");
   return parts.length ? parts.join(" · ") : null;
@@ -40,10 +40,10 @@ function multiwanTable(mw) {
     {
       label: "接口 / 运营商",
       value: ([, line]) => {
-        if (!line.interface && !line.provider) return null;
+        if (!hasText(line.interface) && !hasText(line.provider)) return null;
         return h("div", null,
-          line.interface ? h("div", { class: "mono small" }, line.interface) : null,
-          line.provider ? h("div", { class: "small muted" }, line.provider) : null,
+          hasText(line.interface) ? h("div", { class: "mono small" }, line.interface) : null,
+          hasText(line.provider) ? h("div", { class: "small muted" }, line.provider) : null,
         );
       },
     },
@@ -56,7 +56,14 @@ function multiwanTable(mw) {
     },
     { label: "IPv4", className: "small", value: ([, line]) => familyText(line.ipv4) },
     { label: "IPv6", className: "small", value: ([, line]) => familyText(line.ipv6) },
-    { label: "PD 前缀", className: "mono small", value: ([, line]) => ((line.pd || []).length ? line.pd.join(", ") : null) },
+    {
+      label: "PD 前缀",
+      className: "mono small",
+      value: ([, line]) => {
+        const pd = (line.pd || []).filter(hasText);
+        return pd.length ? pd.join(", ") : null;
+      },
+    },
   ], lines);
 }
 
@@ -72,7 +79,8 @@ function mirrorsTable(mirrors) {
       label: "状态",
       value: ([, m]) => {
         if (m.running) return pill("info", "同步中");
-        if (m.result || m.active_state) return pill(m.result === "success" ? "ok" : "warn", m.active_state || m.result);
+        const status = hasText(m.active_state) ? m.active_state : (hasText(m.result) ? m.result : null);
+        if (status) return pill(m.result === "success" ? "ok" : "warn", status);
         return null;
       },
     },
@@ -90,7 +98,7 @@ function routeTables(routes) {
   if (defaults.length) {
     const table = dataTable([
       { label: "族", value: (r) => chip(String(r.dst || "").toLowerCase() === "::/0" ? "IPv6" : (r.family === "ipv6" ? "IPv6" : "IPv4")) },
-      { label: "目标", className: "mono small", value: (r) => r.dst || "default" },
+      { label: "目标", className: "mono small", value: (r) => (hasText(r.dst) ? r.dst : "default") },
       {
         label: "网关 / 源地址",
         className: "mono small",
@@ -106,7 +114,7 @@ function routeTables(routes) {
         className: "small",
         value: (r) => {
           const parts = [];
-          if (r.protocol) parts.push(r.protocol);
+          if (hasText(r.protocol)) parts.push(r.protocol);
           if (isNum(r.metric)) parts.push(`metric ${r.metric}`);
           return parts.length ? parts.join(" · ") : null;
         },
@@ -125,7 +133,7 @@ function routeTables(routes) {
           return parts.length ? parts.join(" → ") : null;
         },
       },
-      { label: "动作", className: "small", value: (r) => r.action || null },
+      { label: "动作", className: "small", value: (r) => (hasText(r.action) ? r.action : null) },
       { label: "表", className: "mono small", value: (r) => (r.table != null ? String(r.table) : null) },
       { label: "fwmark", className: "mono small", value: (r) => r.fwmark || null },
       { label: "设备", className: "mono small", value: (r) => r.dev || r.iif || r.oif || null },
@@ -138,11 +146,11 @@ function routeTables(routes) {
 function tunnelsList(tunnels) {
   if (!tunnels.length) return null;
   return dataTable([
-    { label: "类型", value: (t) => (t.type ? chip(t.type) : null) },
+    { label: "类型", value: (t) => (hasText(t.type) ? chip(t.type) : null) },
     {
       label: "名称 / 接口",
       value: (t) => {
-        const name = t.name || t.interface;
+        const name = hasText(t.name) ? t.name : (hasText(t.interface) ? t.interface : null);
         if (!name) return null;
         return h("span", null,
           h("strong", { class: "mono" }, name),
@@ -154,14 +162,14 @@ function tunnelsList(tunnels) {
       label: "对端 / 端点",
       className: "mono small",
       value: (t) => {
-        const parts = [t.peer, t.endpoint].filter(isRenderable);
+        const parts = [t.peer, t.endpoint].filter(hasText);
         return parts.length ? parts.join(" · ") : null;
       },
     },
     {
       label: "状态",
       value: (t) => {
-        if (!t.state) return null;
+        if (!hasText(t.state)) return null;
         const s = String(t.state);
         if (/online|connected|active/i.test(s)) return pill("ok", s);
         if (/down|offline|failed/i.test(s)) return pill("crit", s);
@@ -268,7 +276,7 @@ function storageSection(data, cur) {
       {
         label: "健康",
         value: (p) => {
-          if (!p.health) return null;
+          if (!hasText(p.health)) return null;
           return String(p.health).toUpperCase() === "ONLINE" ? pill("ok", p.health) : pill("crit", p.health);
         },
       },
@@ -277,7 +285,7 @@ function storageSection(data, cur) {
         label: "Scrub / Scan",
         value: (p) => {
           if (p.scrub_in_progress) return pill("warn", "进行中");
-          return p.scan ? h("span", { class: "small" }, p.scan) : null;
+          return hasText(p.scan) ? h("span", { class: "small" }, p.scan) : null;
         },
       },
     ], pools);
@@ -338,7 +346,7 @@ function computeSection(data, cur, inv, roles) {
       {
         label: "状态",
         value: (v) => {
-          if (!v.state) return null;
+          if (!hasText(v.state)) return null;
           if (/running/i.test(String(v.state))) return pill("ok", v.state);
           if (/shut|stop/i.test(String(v.state))) return pill("", v.state);
           return pill("warn", v.state);
@@ -397,8 +405,8 @@ function proxySection(data) {
       const containerList = containers.length
         ? h("div", { class: "role-list" }, ...containers.map((c) => h("div", { class: "role-list-item" },
           h("strong", { class: "mono" }, c.name),
-          c.image ? h("span", { class: "small muted grow" }, c.image) : h("span", { class: "spacer" }),
-          c.state ? (c.state === "running" ? pill("ok", "running") : pill("", c.state)) : null,
+          hasText(c.image) ? h("span", { class: "small muted grow" }, c.image) : h("span", { class: "spacer" }),
+          hasText(c.state) ? (c.state === "running" ? pill("ok", "running") : pill("", c.state)) : null,
         )))
         : null;
       if (dockerTiles || containerList) {
@@ -420,8 +428,8 @@ function proxySection(data) {
   const upstreams = Array.isArray(data.upstreams) ? data.upstreams : null;
   if (data.upstreams_available && upstreams && upstreams.length) {
     const table = dataTable([
-      { label: "代理 / 节点", className: "mono", value: (u) => u.name || u.type || null },
-      { label: "类型", value: (u) => (u.type ? chip(u.type) : null) },
+      { label: "代理 / 节点", className: "mono", value: (u) => (hasText(u.name) ? u.name : (hasText(u.type) ? u.type : null)) },
+      { label: "类型", value: (u) => (hasText(u.type) ? chip(u.type) : null) },
       {
         label: "存活",
         value: (u) => (typeof u.alive === "boolean" ? (u.alive ? pill("ok", "存活") : pill("crit", "不可用")) : null),
@@ -454,7 +462,7 @@ function desktopSection(data) {
       ));
     }
   }
-  const fanEntries = Object.entries(data.fans_rpm || {}).filter(([, rpm]) => isNum(rpm));
+  const fanEntries = Object.entries(data.fans_rpm || {}).filter(([label, rpm]) => hasText(label) && isNum(rpm));
   const freqTile = tile({
     label: "CPU 平均频率",
     value: isNum(data.cpu_freq_mhz) ? `${fmtNum(data.cpu_freq_mhz, 0)} MHz` : null,

@@ -4,6 +4,7 @@ import { adaptHostModel, EVENT_CATEGORY_LABEL, eventTab } from "../core/adapt.js
 import { fetchHostEvents } from "../core/api.js";
 import { h, replace } from "../core/dom.js";
 import { fmtDateTime, isNum } from "../core/format.js";
+import { hasText } from "../core/visibility.js";
 import { prefs, setPref, state } from "../core/store.js";
 import {
   chip, emptyBlock, icon, panel, pill, segmented,
@@ -163,12 +164,12 @@ export function mountNotifications(root, ctx) {
         h("span", { class: "event-time" }, fmtDateTime(ev.ts)),
         h("span", { class: "event-main" },
           h("span", { class: "event-top" },
-            ev.hostname ? h("span", { class: "dcg-tag host" }, icon("server", 12), ev.hostname) : null,
+            hasText(ev.hostname) ? h("span", { class: "dcg-tag host" }, icon("server", 12), ev.hostname) : null,
             EVENT_CATEGORY_LABEL[ev.category] ? chip(EVENT_CATEGORY_LABEL[ev.category]) : null,
             sevPill,
             ev.synthetic ? chip("实时推导") : null,
           ),
-          h("span", { class: "event-msg" }, ev.message || ev.event_type || null),
+          h("span", { class: "event-msg" }, hasText(ev.message) ? ev.message : (hasText(ev.event_type) ? ev.event_type : null)),
         ),
         h("span", { class: "icon arrow" }, icon("chevron-right")),
       );
