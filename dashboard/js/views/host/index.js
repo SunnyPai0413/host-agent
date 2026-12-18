@@ -3,7 +3,7 @@
 import {
   fetchHostCurrent, fetchHostInventory, fetchHostServices,
 } from "../../core/api.js";
-import { adaptHostModel, adaptInfo } from "../../core/adapt.js";
+import { adaptHostModel, adaptInfo, hostTabsAvailability } from "../../core/adapt.js";
 import { h, replace } from "../../core/dom.js";
 import {
   fmtAgo, fmtBytes, fmtDateTime, fmtDuration, fmtInt, fmtNum, fmtShortHash, isNum,
@@ -11,10 +11,11 @@ import {
 import { queryHistory, rangeOf } from "../../core/history.js";
 import { on, state } from "../../core/store.js";
 import {
-  chip, emptyBlock, icon, missing, pill, roleChip, toast as defaultToast,
+  chip, emptyBlock, icon, pill, roleChip, toast as defaultToast,
 } from "../../ui/components.js";
 import { HOST_TABS } from "../../core/router.js";
 import { deploymentStatusInfo } from "../../core/status.js";
+import { isRenderable } from "../../core/visibility.js";
 import * as overviewTab from "./overview.js";
 import * as computeTab from "./compute.js";
 import * as storageTab from "./storage.js";
@@ -81,6 +82,7 @@ export function mountHostDetail(root, ctx) {
   let includeResources = Boolean(servicesEntry?.includeResources);
   let activeTabKey = HOST_TABS.includes(ctx.route.tab) ? ctx.route.tab : "overview";
   let tabCtrl = null;
+  let currentLoaded = Boolean(state.current.get(hostname));
 
   const heroEl = h("section", { class: "host-hero glass" });
   const tabsEl = h("nav", { class: "tabs glass host-tabs", role: "tablist", "aria-label": "主机详情标签" });
@@ -124,15 +126,31 @@ export function mountHostDetail(root, ctx) {
     loadHistory,
   });
 
-  function rolesKnown() {
-    const latest = state.summaries.get(hostname);
-    return Boolean((latest && latest.ok) || (payload && Array.isArray(payload.profiles)));
+  function tabAvailability() {
+    if (!currentLoaded) {
+      const model = getModel();
+      return {
+        overview: true,
+        compute: true,
+        storage: true,
+        network: true,
+        services: true,
+        roles: model.roles.length > 0,
+      };
+    }
+    return hostTabsAvailability({
+      model: getModel(),
+      cur: getCur(),
+      inv: getInv(),
+      services: getServices(),
+    });
   }
 
   function heroItem(iconName, label, valueNode) {
+    if (!isRenderable(valueNode)) return null;
     return h("div", { class: "hero-item" },
       h("span", { class: "k" }, icon(iconName, 12), label),
-      h("span", { class: "v" }, valueNode === null || valueNode === undefined ? missing({ note: false }) : valueNode),
+      h("span", { class: "v" }, valueNode),
     );
   }
 
@@ -166,35 +184,25 @@ export function mountHostDetail(root, ctx) {
     if (info.os.kernel) osParts.push(`Linux ${info.os.kernel}`);
     if (info.os.arch) osParts.push(info.os.arch);
     if (info.os.virtualization) osParts.push(info.os.virtualization);
-    const osNode = h("span", null,
-      osParts.length ? osParts.join(" · ") : missing({ kind: "unavailable", note: "操作系统信息不可用" }),
-    );
+    const osNode = osParts.length ? osParts.join(" · ") : null;
 
     const cpuParts = [];
     if (info.cpu.physicalCores !== null) cpuParts.push(`${fmtInt(info.cpu.physicalCores)} 物理核`);
     if (info.cpu.threads !== null) cpuParts.push(`${fmtInt(info.cpu.threads)} 线程`);
     if (info.cpu.sockets !== null) cpuParts.push(`${fmtInt(info.cpu.sockets)} 路`);
-    const cpuNode = h("span", null,
-      info.cpu.model || missing({ kind: "not_collected", note: "CPU 型号未采集" }),
-      cpuParts.length ? ` · ${cpuParts.join(" / ")}` : "",
-    );
+    const cpuText = [info.cpu.model, cpuParts.length ? cpuParts.join(" / ") : null].filter(Boolean).join(" · ");
 
     const boardNode = [info.board.text, info.board.chipset].filter(Boolean).join(" · ") || null;
 
-    const hasGpu = info.gpus.length > 0
-      || isNum(cur.desktop?.gpu_util_pct)
-      || isNum(cur.desktop?.gpu_temp_c);
-    let gpuNode = null;
-    if (hasGpu) {
-      const cards = info.gpus.map((g) => g.name || [g.card, [g.vendorId, g.deviceId].filter(Boolean).join(":")].filter(Boolean).join(" ") || "GPU");
-      gpuNode = h("span", null, cards.length ? cards.join(" · ") : "GPU");
-    }
+    const gpuNames = [...info.gpus.map((g) => g.name), ...(Array.isArray(cur.gpu?.devices) ? cur.gpu.devices.map((d) => d.name) : [])]
+      .filter(isRenderable);
+    const uniqueGpuNames = [...new Set(gpuNames)];
+    const gpuNode = uniqueGpuNames.length ? h("span", null, uniqueGpuNames.join(" · ")) : null;
 
     const deployParts = [];
     if (info.deployGeneration !== null) deployParts.push(`generation ${fmtInt(info.deployGeneration)}`);
-    if (info.deployStatus || info.deployStatusReason) {
-      deployParts.push(deploymentStatusInfo({ status: info.deployStatus, status_reason: info.deployStatusReason }).label);
-    }
+    const deployInfo = deploymentStatusInfo({ status: info.deployStatus, status_reason: info.deployStatusReason });
+    if (deployInfo.key !== "unknown" && (info.deployStatus || info.deployStatusReason)) deployParts.push(deployInfo.label);
     if (info.deployCommit) deployParts.push(fmtShortHash(info.deployCommit, 12));
     const deployNode = deployParts.length ? h("span", { title: info.deployCommit || "" }, deployParts.join(" · ")) : null;
 
@@ -202,18 +210,19 @@ export function mountHostDetail(root, ctx) {
       ? h("span", null, `${fmtDateTime(info.collectedAt)}`, h("span", { class: "na-note" }, fmtAgo(info.collectedAt)))
       : null;
 
-    const meta = h("div", { class: "hero-meta" },
-      heroItem("map-pin", "位置 / 可用区", info.location || info.zone || missing({ kind: "unavailable", note: "未配置位置" })),
-      heroItem("layers", "主机角色", model.roles.length ? h("span", { class: "row wrap" }, ...model.roles.map(roleChip)) : chip("common")),
+    const metaItems = [
+      heroItem("map-pin", "位置 / 可用区", info.location || info.zone),
+      model.roles.length ? heroItem("layers", "主机角色", h("span", { class: "row wrap" }, ...model.roles.map(roleChip))) : null,
       heroItem("monitor", "操作系统", osNode),
-      heroItem("cpu", "CPU", cpuNode),
+      heroItem("cpu", "CPU", cpuText),
       heroItem("server", "主板 / 芯片组", boardNode),
       heroItem("memory-stick", "内存容量", isNum(info.memTotal) ? fmtBytes(info.memTotal) : null),
-      hasGpu ? heroItem("zap", "GPU", gpuNode) : null,
+      heroItem("zap", "GPU", gpuNode),
       heroItem("clock", "运行时长", isNum(info.uptimeSec) ? fmtDuration(info.uptimeSec) : null),
       heroItem("git-branch", "部署版本", deployNode),
       heroItem("refresh-cw", "最后采集时间", collectedNode),
-    );
+    ].filter(Boolean);
+    const meta = metaItems.length ? h("div", { class: "hero-meta" }, ...metaItems) : null;
     replace(heroEl, head, meta);
     if (currentError) {
       heroEl.append(h("div", { class: "section-note" }, pill("crit", `实时状态拉取失败：${currentError}`, "triangle-alert")));
@@ -221,14 +230,13 @@ export function mountHostDetail(root, ctx) {
   }
 
   function visibleTabs() {
-    const known = rolesKnown();
-    const roles = getModel().roles;
-    return TAB_DEFS.filter((t) => t.key !== "roles" || !known || roles.length > 0);
+    const availability = tabAvailability();
+    return TAB_DEFS.filter((t) => availability[t.key]);
   }
 
   function renderTabs() {
     const tabs = visibleTabs();
-    if (activeTabKey === "roles" && !tabs.some((t) => t.key === "roles")) {
+    if (!tabs.some((t) => t.key === activeTabKey)) {
       activeTabKey = "overview";
       try {
         window.history.replaceState(null, "", `#/host/${encodeURIComponent(hostname)}`);
@@ -294,7 +302,8 @@ export function mountHostDetail(root, ctx) {
   function setTab(tab) {
     if (destroyed) return;
     let next = HOST_TABS.includes(tab) ? tab : "overview";
-    if (next === "roles" && rolesKnown() && getModel().roles.length === 0) next = "overview";
+    const availability = tabAvailability();
+    if (!availability[next]) next = "overview";
     if (next === activeTabKey && tabCtrl) return;
     activeTabKey = next;
     renderTabs();
@@ -310,6 +319,7 @@ export function mountHostDetail(root, ctx) {
       payload = res.data || null;
       cur = payload?.current || {};
       currentError = null;
+      currentLoaded = true;
       state.current.set(hostname, {
         data: payload, fetchedAt: res.fetchedAt, latencyMs: res.latencyMs, error: null,
       });
@@ -319,12 +329,14 @@ export function mountHostDetail(root, ctx) {
       if (smart.isOpen()) smart.updateLive();
     } catch (err) {
       if (destroyed) return;
+      currentLoaded = true;
       currentError = err.name === "AbortError" ? "请求超时或已暂停" : (err.message || "连接失败");
       const prev = state.current.get(hostname);
       state.current.set(hostname, {
         ...(prev || {}), error: currentError, fetchedAt: prev?.fetchedAt || null,
       });
       renderHero();
+      renderTabs();
     } finally {
       currentLoading = false;
     }
@@ -350,6 +362,7 @@ export function mountHostDetail(root, ctx) {
       state.inventory.set(hostname, invEntry);
       inv = inner;
       renderHero();
+      renderTabs();
       if (tabCtrl?.updateLive) tabCtrl.updateLive();
       if (smart.isOpen()) smart.updateLive();
     } catch (_) { /* inventory stays empty; views show missing placeholders */ }
@@ -366,6 +379,7 @@ export function mountHostDetail(root, ctx) {
       servicesPayload = data;
       servicesEntry = { data, fetchedAt: Date.now(), includeResources: resources };
       state.services.set(hostname, servicesEntry);
+      renderTabs();
       if (tabCtrl?.updateLive) tabCtrl.updateLive();
     } catch (err) {
       showToast(`服务状态拉取失败：${err.message || "请求失败"}`);
@@ -410,7 +424,7 @@ export function mountHostDetail(root, ctx) {
 
   renderHero();
   renderTabs();
-  activateTab(activeTabKey);
+  if (!tabCtrl) activateTab(activeTabKey);
   loadCurrent();
   loadInventory(false);
   if (activeTabKey === "services") loadServices(false, includeResources);

@@ -4,7 +4,6 @@
 
 import { h } from "../core/dom.js";
 import { fmtBytes, fmtDateTime, fmtMs, fmtNum, fmtRate, isNum } from "../core/format.js";
-import { emptyBlock } from "./components.js";
 
 const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -187,18 +186,22 @@ function dataExtent(series) {
  * @param spec  { title, meta, unit, kind: "line"|"step"|"area", timestamps, stepSec, series: [{label, values, band?, color?}],
  *                height, zeroBase, yMax, empty: {text, kind, gap}, legend }
  */
+function noChartData(host) {
+  host.replaceChildren();
+  host.hidden = true;
+  return false;
+}
+
 export function lineChart(host, spec) {
   const o = { kind: "line", height: 190, zeroBase: true, legend: true, ...spec };
+  o.series = (o.series || []).filter((s) => s && Array.isArray(s.values) && s.values.some(isNum));
   host.replaceChildren();
   host.classList.add("chart");
+  const ext = dataExtent(o.series);
+  if (!ext || !o.timestamps || !o.timestamps.length) return noChartData(host);
+  host.hidden = false;
   const head = chartHead(o.title, o.meta);
   if (head) host.append(head);
-
-  const ext = dataExtent(o.series || []);
-  if (!ext || !o.timestamps || !o.timestamps.length) {
-    host.append(emptyBlock(o.empty?.text || "该时间范围内暂无观测数据（缺失数据不补零、不插值）", o.empty));
-    return;
-  }
   const pal0 = colors().series;
   if (o.legend && (o.series.length > 1 || o.forceLegend)) host.append(legendOf(o.series, pal0));
 
@@ -282,12 +285,14 @@ export function lineChart(host, spec) {
       const rows = [fmtDateTime(ts[best])];
       for (const s of o.series) {
         const v = s.values[best];
+        if (!isNum(v)) continue;
         const mx = s.band ? s.band[best] : null;
-        rows.push(`${s.label}: ${fmtTip(v)}${isNum(mx) && isNum(v) && mx !== v ? `  (max ${fmtTip(mx)})` : ""}`);
+        rows.push(`${s.label}: ${fmtTip(v)}${isNum(mx) && mx !== v ? `  (max ${fmtTip(mx)})` : ""}`);
       }
       return { hover: best, text: rows.join("\n") };
     },
   });
+  return true;
 }
 
 function drawPath(ctx, g, ts, values, gapSec, kind, color, alpha, dash, width, fill, stepSec) {
@@ -342,19 +347,21 @@ export function bidirChart(host, spec) {
   const o = { height: 200, unit: "bytes/s", rxLabel: "接收", txLabel: "发送", ...spec };
   host.replaceChildren();
   host.classList.add("chart");
-  const head = chartHead(o.title, o.meta);
-  if (head) host.append(head);
-
   const ts = o.timestamps || [];
   const rx = o.rx || [];
   const tx = o.tx || [];
-  const ext = dataExtent([{ values: rx }, { values: tx }]);
-  if (!ext || !ts.length) {
-    host.append(emptyBlock(o.empty?.text || "该时间范围内暂无流量数据（缺失数据不补零）", o.empty));
-    return;
-  }
+  const hasRx = rx.some(isNum);
+  const hasTx = tx.some(isNum);
+  const ext = hasRx || hasTx ? dataExtent([{ values: hasRx ? rx : [] }, { values: hasTx ? tx : [] }]) : null;
+  if (!ext || !ts.length) return noChartData(host);
+  host.hidden = false;
+  const head = chartHead(o.title, o.meta);
+  if (head) host.append(head);
   const pal0 = colors().series;
-  host.append(legendOf([{ label: `↓ ${o.rxLabel}`, color: pal0[0] }, { label: `↑ ${o.txLabel}`, color: pal0[1] }], pal0));
+  const legend = [];
+  if (hasRx) legend.push({ label: `↓ ${o.rxLabel}`, color: pal0[0] });
+  if (hasTx) legend.push({ label: `↑ ${o.txLabel}`, color: pal0[1] });
+  host.append(legendOf(legend, pal0));
 
   const tMin = ts[0];
   const tSpan = Math.max(1, ts[ts.length - 1] - tMin);
@@ -418,12 +425,13 @@ export function bidirChart(host, spec) {
       let best = 0;
       let bestD = Infinity;
       ts.forEach((t, i) => { const d = Math.abs(t - target); if (d < bestD) { bestD = d; best = i; } });
-      return {
-        hover: best,
-        text: `${fmtDateTime(ts[best])}\n↓ ${o.rxLabel}: ${formatUnit(o.unit, rx[best], true)}\n↑ ${o.txLabel}: ${formatUnit(o.unit, tx[best], true)}`,
-      };
+      const rows = [fmtDateTime(ts[best])];
+      if (isNum(rx[best])) rows.push(`↓ ${o.rxLabel}: ${formatUnit(o.unit, rx[best], true)}`);
+      if (isNum(tx[best])) rows.push(`↑ ${o.txLabel}: ${formatUnit(o.unit, tx[best], true)}`);
+      return { hover: best, text: rows.join("\n") };
     },
   });
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -433,12 +441,12 @@ export function bidirChart(host, spec) {
 /** Compact trend for cards. spec: { timestamps, stepSec, series: [{values, color?}], height, unit, emptyText } */
 export function sparkline(host, spec) {
   const o = { height: 34, ...spec };
+  o.series = (o.series || []).filter((s) => s && Array.isArray(s.values) && s.values.some(isNum));
   host.replaceChildren();
-  const ext = dataExtent(o.series || []);
-  if (!ext || !o.timestamps || o.timestamps.length < 2) {
-    host.append(h("div", { class: "spark-empty" }, o.emptyText || "暂无历史数据"));
-    return;
-  }
+  if (!o.series.length) return noChartData(host);
+  const ext = dataExtent(o.series);
+  if (!ext || !o.timestamps || o.timestamps.length < 2) return noChartData(host);
+  host.hidden = false;
   const ts = o.timestamps;
   const tMin = ts[0];
   const tSpan = Math.max(1, ts[ts.length - 1] - tMin);
@@ -506,14 +514,13 @@ export function bucketCells(timestamps, states, stepSec, t0, t1) {
 /** spec: { rows: [{label, cells: [{t0, t1, state, title?}]}], t0, t1, empty } */
 export function timelineChart(host, spec) {
   const o = { rowHeight: 18, rowGap: 8, ...spec };
+  o.rows = (o.rows || []).filter((row) => Array.isArray(row.cells) && row.cells.some((cell) => cell.state && cell.state !== "gap"));
   host.replaceChildren();
   host.classList.add("chart");
+  if (!o.rows.length) return noChartData(host);
+  host.hidden = false;
   const head = chartHead(o.title, o.meta);
   if (head) host.append(head);
-  if (!o.rows || !o.rows.length) {
-    host.append(emptyBlock(o.empty?.text || "暂无状态数据", o.empty));
-    return;
-  }
   host.append(h("div", { class: "chart-legend" }, ...(o.legend || TIMELINE_LEGEND).map((l) => h("span", null, h("i", { class: `tl-${l.state}` }), l.label))));
   const span = Math.max(1, o.t1 - o.t0);
   const height = o.rows.length * (o.rowHeight + o.rowGap) + 22;
@@ -570,4 +577,5 @@ export function timelineChart(host, spec) {
       };
     },
   });
+  return true;
 }

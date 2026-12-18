@@ -7,8 +7,9 @@ import {
 } from "../../core/format.js";
 import { pickSeries, rangeOf, stepOf } from "../../core/history.js";
 import { deploymentStatusInfo } from "../../core/status.js";
+import { isRenderable } from "../../core/visibility.js";
 import {
-  chip, emptyBlock, missing, panel, pill, tile, tiles,
+  chip, dataTable, panel, pill, tile, tiles,
 } from "../../ui/components.js";
 import { bucketCells, timelineChart } from "../../ui/charts.js";
 import { mountHostDcgPanel } from "../dcg.js";
@@ -20,70 +21,56 @@ function statusPill(dep) {
 
 function resourceCell(u) {
   const r = u.resources;
-  if (!r) return h("span", { class: "small muted" }, "按需加载");
-  const mem = isNum(r.memoryBytes) ? fmtBytes(r.memoryBytes) : missing({ note: false });
-  const cpu = isNum(r.cpuUsageUsec) ? `${(r.cpuUsageUsec / 1e6).toFixed(1)} s` : missing({ note: false });
-  const io = isNum(r.ioRBytes) || isNum(r.ioWBytes)
-    ? `${isNum(r.ioRBytes) ? fmtBytes(r.ioRBytes) : "—"} / ${isNum(r.ioWBytes) ? fmtBytes(r.ioWBytes) : "—"}`
-    : missing({ note: false });
-  return h("div", { class: "stack", style: { gap: "2px" } },
-    h("span", { class: "small" }, "内存 ", mem),
-    h("span", { class: "small" }, "CPU 累计 ", cpu),
-    h("span", { class: "small" }, "IO R/W ", io),
-  );
+  if (!r) return null;
+  const lines = [];
+  if (isNum(r.memoryBytes)) lines.push(h("span", { class: "small" }, "内存 ", fmtBytes(r.memoryBytes)));
+  if (isNum(r.cpuUsageUsec)) lines.push(h("span", { class: "small" }, "CPU 累计 ", `${(r.cpuUsageUsec / 1e6).toFixed(1)} s`));
+  const ioParts = [];
+  if (isNum(r.ioRBytes)) ioParts.push(`读 ${fmtBytes(r.ioRBytes)}`);
+  if (isNum(r.ioWBytes)) ioParts.push(`写 ${fmtBytes(r.ioWBytes)}`);
+  if (ioParts.length) lines.push(h("span", { class: "small" }, "IO ", ioParts.join(" / ")));
+  if (!lines.length) return null;
+  return h("div", { class: "stack", style: { gap: "2px" } }, ...lines);
 }
 
 function servicesTable(data) {
-  if (!data.units.length) return emptyBlock("暂无已采集的服务单元（systemd 未启用或尚未采集）");
-  return h("div", { class: "stack" },
-    h("div", { class: "table-wrap glass-inset" },
-      h("table", { class: "table" },
-        h("thead", null, h("tr", null,
-          h("th", null, "Unit"), h("th", null, "状态"), h("th", null, "Result"),
-          h("th", { class: "r" }, "重启次数"), h("th", { class: "r" }, "退出码"),
-          h("th", null, "资源占用 (cgroup)"), h("th", null, "监听端口"),
-        )),
-        h("tbody", null, ...data.units.map((u) => h(
-          "tr", { class: u.healthy ? "" : "row-crit" },
-          h("td", { class: "mono" }, u.unit),
-          h("td", null, u.healthy ? pill("ok", `${u.active || "—"}/${u.sub || "—"}`) : pill("crit", `${u.active || "—"}/${u.sub || "—"}`)),
-          h("td", { class: "mono small" }, u.result || "—"),
-          h("td", { class: "r num" }, isNum(u.restarts) ? fmtInt(u.restarts) : missing({ note: false })),
-          h("td", { class: "r num" }, isNum(u.exitCode) ? fmtInt(u.exitCode) : missing({ note: false })),
-          h("td", null, resourceCell(u)),
-          h("td", { class: "mono small" }, u.listenPorts.length ? u.listenPorts.join(", ") : missing({ note: false })),
-        ))),
-      )),
-  );
+  if (!data.units.length) return null;
+  return dataTable([
+    { label: "Unit", className: "mono", value: (u) => u.unit || null },
+    {
+      label: "状态",
+      value: (u) => {
+        const stateText = [u.active, u.sub].filter(isRenderable).join("/");
+        if (stateText) return pill(u.healthy ? "ok" : "crit", stateText);
+        if (!u.healthy) return pill("crit", "异常");
+        return null;
+      },
+    },
+    { label: "Result", className: "mono small", value: (u) => u.result || null },
+    { label: "重启次数", className: "r num", value: (u) => (isNum(u.restarts) ? fmtInt(u.restarts) : null) },
+    { label: "退出码", className: "r num", value: (u) => (isNum(u.exitCode) ? fmtInt(u.exitCode) : null) },
+    { label: "资源占用 (cgroup)", value: (u) => resourceCell(u) },
+    { label: "监听端口", className: "mono small", value: (u) => (u.listenPorts.length ? u.listenPorts.join(", ") : null) },
+  ], data.units, { rowClass: (u) => (u.healthy ? null : "row-crit") });
 }
 
-function deploymentPanel(data, cur) {
+function deploymentPanel(data) {
   const dep = data.deployment;
   const children = [];
   if (dep) {
     const successRefCommit = dep.gitRefCommit || dep.lastSuccessfulCommit || null;
-    children.push(tiles(
-      tile({
-        label: "部署状态",
-        value: statusPill(dep),
-        sub: dep.statusReason ? `原因：${dep.statusReason}` : null,
-        miss: { kind: "unavailable", note: "未上报" },
-      }),
-      tile({ label: "当前 generation", value: isNum(dep.generation) ? fmtInt(dep.generation) : null, miss: { kind: "unavailable", note: "未提供" } }),
+    const depTiles = tiles(
+      tile({ label: "部署状态", value: statusPill(dep) }),
+      tile({ label: "当前 generation", value: isNum(dep.generation) ? fmtInt(dep.generation) : null }),
       tile({
         label: "当前运行 Commit（已核对）",
         value: dep.commit && dep.commitVerified
           ? h("span", { class: "mono", title: dep.commit }, fmtShortHash(dep.commit, 12))
           : null,
-        sub: dep.commit && dep.commitVerified
-          ? `来源：${dep.commitSource || "transaction"}`
-          : "当前运行系统未匹配到 GitOps 部署记录",
-        miss: { kind: "unavailable", note: "当前运行系统未匹配到 GitOps 部署记录" },
       }),
       tile({
         label: "目标 Commit",
         value: dep.targetCommit ? h("span", { class: "mono", title: dep.targetCommit }, fmtShortHash(dep.targetCommit, 12)) : null,
-        miss: { kind: "unavailable", note: "无可靠部署目标" },
       }),
       tile({
         label: "成功引用 Commit",
@@ -91,117 +78,53 @@ function deploymentPanel(data, cur) {
         sub: dep.lastSuccessfulCommit && dep.gitRefCommit && dep.lastSuccessfulCommit !== dep.gitRefCommit
           ? `最近成功部署：${fmtShortHash(dep.lastSuccessfulCommit, 12)}`
           : null,
-        miss: { kind: "unavailable", note: "尚无成功引用记录" },
       }),
+      tile({ label: "目标阻止状态", value: dep.targetBlocked === true ? pill("warn", "已阻止") : null }),
       tile({
-        label: "目标阻止状态",
-        value: dep.targetBlocked === true
-          ? pill("warn", "已阻止")
-          : dep.targetBlocked === false
-            ? pill("ok", "未阻止")
-            : null,
-        miss: { kind: "unavailable", note: "无法判断或旧版 Agent 未提供" },
-      }),
-      tile({
-        label: "上一历史成功 Commit",
-        value: dep.lastGoodCommit ? h("span", { class: "mono", title: dep.lastGoodCommit }, fmtShortHash(dep.lastGoodCommit, 12)) : null,
-        miss: { kind: "unavailable", note: "尚无历史成功记录" },
-      }),
-      tile({
-        label: "同步阶段 / 模式",
-        value: dep.syncPhase || dep.syncMode
-          ? [dep.syncPhase, dep.syncMode].filter(Boolean).join(" · ")
-          : null,
-        miss: { kind: "unavailable", note: "无事务记录" },
-      }),
-      tile({
-        label: "reboot_pending",
-        value: dep.rebootPending ? pill("warn", "需要重启") : pill("ok", "无需重启"),
-      }),
-      tile({
-        label: "最近部署结果",
-        value: dep.latestPhase || dep.latestTarget
-          ? [dep.latestPhase, dep.latestTarget].filter(Boolean).join(" · ")
-          : null,
-        miss: { kind: "unavailable", note: "暂无最近部署记录" },
-      }),
-      tile({
-        label: "待处理事务 (pending)",
+        label: "待处理事务",
         value: dep.pendingPhase || dep.pendingTarget
           ? [dep.pendingPhase, dep.pendingTarget].filter(Boolean).join(" · ")
           : null,
-        miss: { kind: "unavailable", note: "无待处理事务" },
       }),
-      tile({
-        label: "历史 blocked 记录数",
-        value: isNum(dep.blockedCount) ? fmtInt(dep.blockedCount) : null,
-        miss: { kind: "unavailable", note: "未提供" },
-      }),
-      tile({
-        label: "rollbackAttempt",
-        value: isNum(dep.rollbackAttempt) ? fmtInt(dep.rollbackAttempt) : null,
-        miss: { kind: "unavailable", note: "未提供" },
-      }),
-      tile({
-        label: "当前系统路径",
-        value: dep.currentSystem || null,
-        miss: { kind: "unavailable", note: "未提供" },
-      }),
-      tile({
-        label: "默认 profile 闭包",
-        value: dep.defaultSystem || null,
-        miss: { kind: "unavailable", note: "未提供" },
-      }),
-    ));
-    if (cur && cur.deployment && cur.deployment.ts) {
-      children.push(h("div", { class: "section-note" }, `部署状态采样时间：${fmtDateTime(cur.deployment.ts * 1000)}`));
-    }
-  } else {
-    children.push(emptyBlock("未启用 NixOS 部署状态采集或暂无数据"));
+      tile({ label: "需要重启", value: dep.rebootPending ? pill("warn", "待重启") : null }),
+    );
+    if (depTiles) children.push(depTiles);
   }
   if (data.certs.length) {
-    children.push(h("div", { class: "role-sub" },
-      h("h4", null, "ACME 证书"),
-      h("div", { class: "table-wrap glass-inset" },
-        h("table", { class: "table" },
-          h("thead", null, h("tr", null,
-            h("th", null, "域名"), h("th", null, "状态"), h("th", { class: "r" }, "剩余天数"),
-            h("th", null, "到期时间"), h("th", null, "SHA-256 指纹"),
-          )),
-          h("tbody", null, ...data.certs.map((c) => h(
-            "tr", null,
-            h("td", { class: "mono small" }, c.domain || "—"),
-            h("td", null, c.status === "ok" ? pill("ok", "正常") : c.status === "expiring" ? pill("warn", "即将到期") : pill("crit", c.status || "异常")),
-            h("td", { class: "r num" }, isNum(c.days_remaining) ? fmtNum(c.days_remaining, 1) : missing({ note: false })),
-            h("td", { class: "small" }, c.not_after ? fmtDateTime(c.not_after) : "—"),
-            h("td", { class: "mono small" }, c.fingerprint ? fmtShortHash(c.fingerprint, 20) : "—"),
-          ))),
-        )),
-    ));
+    const certTable = dataTable([
+      { label: "域名", className: "mono small", value: (c) => c.domain || null },
+      {
+        label: "状态",
+        value: (c) => {
+          if (c.status === "ok") return pill("ok", "正常");
+          if (c.status === "expiring") return pill("warn", "即将到期");
+          if (c.status === "expired") return pill("crit", "已过期");
+          if (isRenderable(c.status)) return pill("crit", "异常");
+          return null;
+        },
+      },
+      { label: "剩余天数", className: "r num", value: (c) => (isNum(c.days_remaining) ? fmtNum(c.days_remaining, 1) : null) },
+      { label: "到期时间", className: "small", value: (c) => (c.not_after ? fmtDateTime(c.not_after) : null) },
+    ], data.certs);
+    if (certTable) {
+      children.push(h("div", { class: "role-sub" }, h("h4", null, "ACME 证书"), certTable));
+    }
   }
-  return panel("GitOps / NixOS 部署状态", { iconName: "git-branch" }, ...children);
+  if (!children.length) return null;
+  return panel("部署与证书", { iconName: "git-branch" }, ...children);
 }
 
 function socketsPanel(data) {
   const sockets = data.listeningSockets || [];
-  if (!sockets.length) return panel("监听 Socket", { iconName: "network" }, emptyBlock("未采集到监听 Socket"));
-  return panel("监听 Socket", { iconName: "network", sub: `${sockets.length} 个` },
-    h("div", { class: "table-wrap glass-inset" },
-      h("table", { class: "table" },
-        h("thead", null, h("tr", null,
-          h("th", null, "协议"), h("th", null, "监听地址"), h("th", { class: "r" }, "端口"),
-          h("th", null, "systemd 服务"), h("th", null, "进程"),
-        )),
-        h("tbody", null, ...sockets.map((s) => h(
-          "tr", null,
-          h("td", { class: "mono small" }, s.protocol || "—"),
-          h("td", { class: "mono small" }, s.address || "—"),
-          h("td", { class: "r num" }, isNum(s.port) ? String(s.port) : "—"),
-          h("td", { class: "mono small" }, s.unit || "—"),
-          h("td", null, h("div", { class: "small" }, s.process || "—"), h("div", { class: "mono small muted" }, s.cmdline || "")),
-        ))),
-      )),
-  );
+  if (!sockets.length) return null;
+  const table = dataTable([
+    { label: "协议", className: "mono small", value: (s) => s.protocol || null },
+    { label: "监听地址", className: "mono small", value: (s) => s.address || null },
+    { label: "端口", className: "r num", value: (s) => (isNum(s.port) ? String(s.port) : null) },
+    { label: "systemd 服务", className: "mono small", value: (s) => s.unit || null },
+    { label: "进程", value: (s) => (s.process ? h("div", { class: "small" }, s.process) : null) },
+  ], sockets);
+  return table ? panel("监听 Socket", { iconName: "network", sub: `${sockets.length} 个` }, table) : null;
 }
 
 export function mount(container, hostCtx) {
@@ -219,13 +142,15 @@ export function mount(container, hostCtx) {
   check.checked = Boolean(getIncludeResources());
   const toolbar = h("div", { class: "toolbar" },
     h("label", { class: "check" }, check, "按需加载 systemd cgroup CPU / 内存 / IO 占用"),
-    h("span", { class: "small muted" }, "默认不读取 cgroup；勾选后重新请求 /api/v1/services?include_resources=1"),
+    h("span", { class: "small muted" }, "默认不读取 cgroup"),
   );
   const live = h("div", { class: "stack" });
   const dcgContainer = h("div");
   const timelineHost = h("div", { class: "chart-host" });
   const timelinePanel = panel("服务异常时间线", { iconName: "activity" }, timelineHost);
-  container.replaceChildren(toolbar, live, dcgContainer, timelinePanel);
+  const timelineError = h("div", { class: "section-note", hidden: true });
+  timelinePanel.hidden = true;
+  container.replaceChildren(toolbar, live, dcgContainer, timelineError, timelinePanel);
 
   check.addEventListener("change", async () => {
     setIncludeResources(check.checked);
@@ -248,23 +173,32 @@ export function mount(container, hostCtx) {
       ? data.failedUnits
       : data.units.filter((u) => !u.healthy).map((u) => u.unit);
 
-    const summaryRow = h("div", { class: "section-note" },
-      failedNames.length
-        ? [pill("crit", `${failedNames.length} 个异常服务`, "triangle-alert"), ...failedNames.map((n) => chip(n))]
-        : (data.available ? pill("ok", "全部服务正常") : pill("", "无服务状态")),
-      data.okCount !== null || data.failedCount !== null
-        ? h("span", { class: "small muted" }, `正常 ${isNum(data.okCount) ? data.okCount : "—"} · 异常 ${isNum(data.failedCount) ? data.failedCount : "—"}`)
-        : null,
-    );
+    const summaryParts = [];
+    if (data.systemdUnavailable && !data.units.length) {
+      summaryParts.push(pill("warn", "systemd 状态采集不可用", "triangle-alert"));
+    } else if (failedNames.length) {
+      summaryParts.push(pill("crit", `${failedNames.length} 个异常服务`, "triangle-alert"));
+      summaryParts.push(...failedNames.map((n) => chip(n)));
+    } else if (data.available) {
+      summaryParts.push(pill("ok", "全部服务正常"));
+    }
+    const countParts = [];
+    if (data.available) {
+      if (isNum(data.okCount)) countParts.push(`正常 ${fmtInt(data.okCount)}`);
+      if (isNum(data.failedCount)) countParts.push(`异常 ${fmtInt(data.failedCount)}`);
+    }
+    if (countParts.length) summaryParts.push(h("span", { class: "small muted" }, countParts.join(" · ")));
+    const summaryRow = summaryParts.length ? h("div", { class: "section-note" }, ...summaryParts) : null;
 
     const servicesPanel = panel(
       "受监控服务",
-      { iconName: "server", sub: `${data.units.length} 个单元` },
+      { iconName: "server", sub: data.units.length ? `${data.units.length} 个单元` : null },
       summaryRow,
       servicesTable(data),
     );
 
-    const panels = [servicesPanel, socketsPanel(data), deploymentPanel(data, cur)];
+    const panels = [servicesPanel, socketsPanel(data), deploymentPanel(data)].filter(Boolean);
+    live.hidden = !panels.length;
     keepScroll(() => replace(live, ...panels));
 
     if (model.dcgEnabled && node) {
@@ -321,15 +255,15 @@ export function mount(container, hostCtx) {
         });
         return { label: unit, cells: bucketCells(ts, states, step, t0, t1) };
       });
-      timelineChart(timelineHost, {
-        rows,
-        t0,
-        t1,
-        empty: { text: "该时间范围暂无服务状态历史（service.up_sec / down_sec / restarts）" },
-      });
+      const ok = timelineChart(timelineHost, { rows, t0, t1 });
+      timelinePanel.hidden = !ok;
+      timelineError.hidden = true;
+      timelineError.replaceChildren();
     } catch (err) {
       if (destroyed || myGen !== gen) return;
-      replace(timelineHost, h("div", { class: "empty" }, `历史加载失败：${err.message || "请求失败"}`));
+      timelinePanel.hidden = true;
+      timelineError.replaceChildren(pill("crit", `历史加载失败：${err.message || "请求失败"}`, "triangle-alert"));
+      timelineError.hidden = false;
     }
   }
 

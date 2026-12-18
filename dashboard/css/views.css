@@ -32,7 +32,7 @@
 
 /* ---- Global stats --------------------------------------------------- */
 .stats-grid {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--gutter);
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--gutter);
 }
 .stat {
   padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; min-width: 0;
@@ -104,7 +104,7 @@
 .hc-issue { font-size: 11.5px; padding: 2px 7px; border-radius: 6px; background: var(--muted-soft); color: var(--text-2); }
 .hc-issue.warn { background: var(--warn-soft); color: var(--warn); }
 .hc-issue.crit { background: var(--crit-soft); color: var(--crit); }
-.hc-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; }
+.hc-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 10px 12px; }
 .hc-metrics.is-dim { opacity: 0.72; }
 .hc-metric { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .hc-label { font-size: 11px; color: var(--text-3); }
@@ -143,8 +143,8 @@
 .tab-content { display: flex; flex-direction: column; gap: var(--gutter); min-width: 0; }
 .section-note { font-size: 12px; color: var(--text-3); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
-.charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gutter); }
-.charts-grid .span-2 { grid-column: span 2; }
+.charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--gutter); }
+.charts-grid .span-2 { grid-column: 1 / -1; }
 .chart-panel { min-width: 0; }
 .chart-host { min-width: 0; }
 .chart-stack { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
@@ -157,7 +157,7 @@
 .disk-card.lv-crit { border-color: var(--crit); }
 .disk-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .disk-name { font-family: var(--font-mono); font-weight: 650; }
-.disk-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; font-size: 12.5px; }
+.disk-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px 12px; font-size: 12.5px; }
 .disk-meta .k { font-size: 11px; color: var(--text-3); display: block; }
 .disk-meta .v { font-family: var(--font-mono); overflow-wrap: anywhere; }
 

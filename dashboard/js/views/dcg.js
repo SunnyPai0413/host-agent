@@ -2,7 +2,8 @@
 
 import { fetchHostDcgQueue, postDcgMutation } from "../core/api.js";
 import { h, replace } from "../core/dom.js";
-import { fmtDateTime, fmtShortHash } from "../core/format.js";
+import { fmtDateTime, fmtShortHash, isNum } from "../core/format.js";
+import { isRenderable } from "../core/visibility.js";
 import { emit, state } from "../core/store.js";
 import {
   emptyBlock, icon, panel, pill, toast as defaultToast,
@@ -19,7 +20,7 @@ function ensurePreviewDialog() {
   const meta = h("dl", { class: "kv dcg-preview-meta" });
   const command = h("pre", { class: "code" });
   const actions = h("div", { class: "modal-foot" });
-  const body = h("div", { class: "modal-body" }, meta, h("div", { class: "stack" }, h("span", { class: "small muted" }, "原始完整命令"), command));
+  const body = h("div", { class: "modal-body" }, meta, h("div", { class: "stack" }, h("span", { class: "small muted" }, "待执行命令"), command));
   dialog.append(head, body, actions);
   closeBtn.addEventListener("click", () => dialog.close());
   dialog.addEventListener("click", (ev) => { if (ev.target === dialog) dialog.close(); });
@@ -30,16 +31,16 @@ function ensurePreviewDialog() {
 }
 
 function metaPairs(entry, kind) {
-  return [
-    ["主机", entry.hostname || "—"],
-    ["短码", entry.short_code || "—"],
-    ["完整哈希", entry.full_hash || "—"],
-    [kind === "pending" ? "工作目录" : "作用域", entry.cwd || entry.scope_path || "—"],
-    ["拦截原因", entry.reason || "—"],
-    ["创建时间", fmtDateTime(entry.created_at)],
-    ["过期时间", fmtDateTime(entry.expires_at)],
-    ["授权模式", entry.single_use ? "single-use（单次有效）" : "reusable"],
-  ];
+  const pairs = [];
+  const add = (key, value) => { if (isRenderable(value)) pairs.push([key, value]); };
+  add("主机", entry.hostname);
+  add("短码", entry.short_code);
+  add(kind === "pending" ? "工作目录" : "作用域", entry.cwd || entry.scope_path);
+  add("拦截原因", entry.reason);
+  if (isRenderable(entry.created_at)) add("创建时间", fmtDateTime(entry.created_at));
+  if (isRenderable(entry.expires_at)) add("过期时间", fmtDateTime(entry.expires_at));
+  if (typeof entry.single_use === "boolean") add("授权模式", entry.single_use ? "single-use（单次有效）" : "reusable");
+  return pairs;
 }
 
 async function mutateEntry(entry, path, actionLabel, { showToast, onChanged, button }) {
@@ -77,7 +78,7 @@ export function openDcgPreview(entry, kind, { showToast = defaultToast, onChange
     });
     const approveBtn = h("button", { type: "button", class: "btn btn-ok" }, "单次批准 (single-use)");
     approveBtn.addEventListener("click", async () => {
-      if (!window.confirm(`确认单次批准主机 ${entry.hostname} 执行以下原始命令？\n\n${entry.command || ""}`)) return;
+      if (!window.confirm(`确认单次批准主机 ${entry.hostname} 执行以下命令？\n\n${entry.command || ""}`)) return;
       const ok = await mutateEntry(entry, `/api/v1/dcg/pending/${encodeURIComponent(entry.full_hash)}/approve`, "单次批准", { showToast, onChanged, button: approveBtn });
       if (ok) close();
     });
@@ -98,17 +99,18 @@ export function openDcgPreview(entry, kind, { showToast = defaultToast, onChange
 function renderEntryCard(entry, kind, opts) {
   const tags = h(
     "div", { class: "dcg-card-head" },
-    h("span", { class: "dcg-tag host" }, icon("server", 12), entry.hostname || "—"),
-    h("span", { class: "dcg-tag code" }, `CODE ${entry.short_code || "—"}`),
-    h("span", { class: "dcg-tag hash" }, `HASH ${fmtShortHash(entry.full_hash, 12)}`),
-    h("span", { class: "dcg-tag single" }, "single-use"),
+    entry.hostname ? h("span", { class: "dcg-tag host" }, icon("server", 12), entry.hostname) : null,
+    entry.short_code ? h("span", { class: "dcg-tag code" }, `CODE ${entry.short_code}`) : null,
+    entry.full_hash ? h("span", { class: "dcg-tag hash" }, `HASH ${fmtShortHash(entry.full_hash, 12)}`) : null,
+    entry.single_use ? h("span", { class: "dcg-tag single" }, "single-use") : null,
   );
-  const reason = h("div", { class: "dcg-reason" }, entry.reason || "无附加说明");
-  const command = h("pre", { class: "code dcg-command" }, entry.command || "");
-  const meta = h(
-    "span", { class: "dcg-meta" },
-    `目录：${entry.cwd || entry.scope_path || "—"} · 过期：${fmtDateTime(entry.expires_at)}`,
-  );
+  const reason = entry.reason ? h("div", { class: "dcg-reason" }, entry.reason) : null;
+  const command = entry.command ? h("pre", { class: "code dcg-command" }, entry.command) : null;
+  const metaParts = [];
+  const scope = entry.cwd || entry.scope_path;
+  if (scope) metaParts.push(`目录：${scope}`);
+  if (isRenderable(entry.expires_at)) metaParts.push(`过期：${fmtDateTime(entry.expires_at)}`);
+  const meta = metaParts.length ? h("span", { class: "dcg-meta" }, metaParts.join(" · ")) : null;
   const actions = h("div", { class: "dcg-actions" });
   const previewBtn = h("button", { type: "button", class: "btn btn-sm" }, icon("search"), "完整预览");
   previewBtn.addEventListener("click", () => openDcgPreview(entry, kind, opts));
@@ -117,7 +119,7 @@ function renderEntryCard(entry, kind, opts) {
   if (kind === "pending") {
     const approveBtn = h("button", { type: "button", class: "btn btn-sm btn-ok" }, icon("check"), "单次批准");
     approveBtn.addEventListener("click", async () => {
-      if (!window.confirm(`确认单次批准主机 ${entry.hostname} 执行以下原始命令？\n\n${entry.command || ""}`)) return;
+      if (!window.confirm(`确认单次批准主机 ${entry.hostname} 执行以下命令？\n\n${entry.command || ""}`)) return;
       await mutateEntry(entry, `/api/v1/dcg/pending/${encodeURIComponent(entry.full_hash)}/approve`, "单次批准", { ...opts, button: approveBtn });
     });
     const rejectBtn = h("button", { type: "button", class: "btn btn-sm btn-danger" }, icon("x"), "拒绝");
@@ -137,26 +139,29 @@ function renderEntryCard(entry, kind, opts) {
   return h("article", { class: "dcg-card glass-inset" }, tags, reason, command, h("div", { class: "dcg-foot" }, meta, actions));
 }
 
-export function renderDcgPanels(container, { pending = [], active = [], onChanged, showToast = defaultToast } = {}) {
+export function renderDcgPanels(container, { pending = [], active = [], onChanged, showToast = defaultToast, emptyText = null } = {}) {
   const opts = { onChanged, showToast };
-  const pendingList = pending.length
-    ? h("div", { class: "dcg-grid" }, pending.map((e) => renderEntryCard(e, "pending", opts)))
-    : emptyBlock("当前没有待审批的 DCG 命令");
-  const activeList = active.length
-    ? h("div", { class: "dcg-grid" }, active.map((e) => renderEntryCard(e, "active", opts)))
-    : emptyBlock("当前没有未消耗的有效一次性授权");
-
-  const pendingPanel = panel(
-    "待审批队列（Pending）",
-    { iconName: "shield-check", sub: `${pending.length} 项` },
-    pendingList,
-  );
-  const activePanel = panel(
-    "有效一次性授权（Active Single-Use）",
-    { iconName: "shield-check", sub: `${active.length} 项` },
-    activeList,
-  );
-  replace(container, pendingPanel, activePanel);
+  const panels = [];
+  if (pending.length) {
+    panels.push(panel(
+      "待审批队列（Pending）",
+      { iconName: "shield-check", sub: `${pending.length} 项` },
+      h("div", { class: "dcg-grid" }, ...pending.map((e) => renderEntryCard(e, "pending", opts))),
+    ));
+  }
+  if (active.length) {
+    panels.push(panel(
+      "有效一次性授权（Active Single-Use）",
+      { iconName: "shield-check", sub: `${active.length} 项` },
+      h("div", { class: "dcg-grid" }, ...active.map((e) => renderEntryCard(e, "active", opts))),
+    ));
+  }
+  if (!panels.length) {
+    replace(container, ...(emptyText ? [emptyBlock(emptyText)] : []));
+    return false;
+  }
+  replace(container, ...panels);
+  return true;
 }
 
 function dcgEnabledNodes() {
@@ -177,7 +182,7 @@ export function mountDcgView(root, ctx) {
   const toolbar = h("div", { class: "toolbar" });
   const info = h("div", { class: "toolbar-group" });
   const refreshBtn = h("button", { type: "button", class: "btn btn-sm" }, icon("refresh-cw"), "刷新队列");
-  const updated = h("span", { class: "small muted" }, "尚未加载");
+  const updated = h("span", { class: "small muted", hidden: true });
   toolbar.append(info, h("div", { class: "toolbar-group" }, updated, refreshBtn));
   const panels = h("div", { class: "dcg-panel-list" });
   page.append(toolbar, panels);
@@ -217,6 +222,7 @@ export function mountDcgView(root, ctx) {
         active: state.dcg.active,
         showToast,
         onChanged: refresh,
+        emptyText: errors.length ? null : "当前没有待审批或有效的一次性授权",
       });
       info.replaceChildren(
         pill(state.dcg.pending.length ? "warn" : "ok", `待审批 ${state.dcg.pending.length} 项`),
@@ -224,6 +230,7 @@ export function mountDcgView(root, ctx) {
         errors.length ? pill("crit", `${errors.length} 台主机拉取失败`, "triangle-alert") : null,
       );
       updated.textContent = `更新于 ${fmtDateTime(Date.now())}`;
+      updated.hidden = false;
     } finally {
       loading = false;
       refreshBtn.classList.remove("spin");
@@ -259,7 +266,7 @@ export function mountHostDcgPanel(container, { node, showToast = defaultToast } 
         return;
       }
       if (!res.dcgEnabled) {
-        replace(panels, emptyBlock("该主机未启用 DCG 审批队列"));
+        replace(panels);
         return;
       }
       renderDcgPanels(panels, {

@@ -7,7 +7,7 @@ import {
 } from "../../ui/charts.js";
 import { hasAnyValue, pickSeries, rangeOf, stepOf } from "../../core/history.js";
 import { getObservations } from "../../core/observations.js";
-import { panel } from "../../ui/components.js";
+import { panel, pill } from "../../ui/components.js";
 
 function chartPanel(title, iconName, sub) {
   const host = h("div", { class: "chart-host" });
@@ -41,17 +41,14 @@ export function mount(container, hostCtx) {
   const serviceHost = h("div", { class: "chart-host" });
   const servicePanel = panel("服务异常时间线", { iconName: "activity", className: "chart-panel span-2" }, serviceHost);
 
+  const chartPanels = [memory.panelEl, storage.panelEl, disk.panelEl, netPanelEl, temp.panelEl, coveragePanel, servicePanel];
+  for (const p of chartPanels) p.hidden = true;
   const grid = h(
-    "div", { class: "charts-grid" },
-    memory.panelEl,
-    storage.panelEl,
-    disk.panelEl,
-    netPanelEl,
-    temp.panelEl,
-    coveragePanel,
-    servicePanel,
+    "div", { class: "charts-grid", hidden: true },
+    ...chartPanels,
   );
-  container.replaceChildren(grid);
+  const errorEl = h("div", { class: "section-note", hidden: true });
+  container.replaceChildren(errorEl, grid);
 
   function updateTimelines(payload) {
     const range = rangeOf(prefs.range);
@@ -82,11 +79,10 @@ export function mount(container, hostCtx) {
       const states = s.values.map((v) => (isNum(v) ? "ok" : "gap"));
       rows.push({ label, cells: bucketCells(ts, states, step, t0, t1) });
     }
-    timelineChart(coverageHost, {
+    coveragePanel.hidden = !timelineChart(coverageHost, {
       rows,
       t0,
       t1,
-      empty: { text: "该时间范围内暂无采集覆盖数据" },
     });
 
     const up = pickSeries(payload, "service.up_sec", "sum");
@@ -111,11 +107,10 @@ export function mount(container, hostCtx) {
       });
       return { label: unit, cells: bucketCells(ts, states, step, t0, t1) };
     });
-    timelineChart(serviceHost, {
+    servicePanel.hidden = !timelineChart(serviceHost, {
       rows: svcRows,
       t0,
       t1,
-      empty: { text: "该时间范围内暂无服务状态历史（service.up_sec / down_sec / restarts）" },
     });
   }
 
@@ -136,29 +131,29 @@ export function mount(container, hostCtx) {
       const ts = payload.timestamps || [];
       const step = payload.step_sec || null;
 
-      lineChart(memory.host, {
+      errorEl.hidden = true;
+      errorEl.replaceChildren();
+      memory.panelEl.hidden = !lineChart(memory.host, {
         unit: "pct",
         timestamps: ts,
         stepSec: step,
         series: pickSeries(payload, "mem.used_pct", "avg"),
-        empty: { text: "该时间范围暂无内存使用率数据" },
       });
 
       const storageSeries = [
         ...pickSeries(payload, "zfs.pool_used_pct", "avg").map((s) => ({ ...s, label: `ZFS ${seriesLabel(s)}` })),
         ...pickSeries(payload, "fs.used_pct", "avg").map((s) => ({ ...s, label: `挂载点 ${seriesLabel(s)}` })),
       ];
-      lineChart(storage.host, {
+      storage.panelEl.hidden = !lineChart(storage.host, {
         unit: "pct",
         timestamps: ts,
         stepSec: step,
         series: storageSeries,
-        empty: { text: "该时间范围暂无存储容量数据" },
       });
 
       const read = pickSeries(payload, "disk.total_read_bps", "avg")[0];
       const write = pickSeries(payload, "disk.total_write_bps", "avg")[0];
-      bidirChart(disk.host, {
+      disk.panelEl.hidden = !bidirChart(disk.host, {
         unit: "bytes/s",
         timestamps: ts,
         stepSec: step,
@@ -166,12 +161,11 @@ export function mount(container, hostCtx) {
         tx: write ? write.values : [],
         rxLabel: "读取",
         txLabel: "写入",
-        empty: { text: "该时间范围暂无磁盘读写速率数据" },
       });
 
       const totalRx = pickSeries(payload, "net.total_rx_bps", "avg")[0];
       const totalTx = pickSeries(payload, "net.total_tx_bps", "avg")[0];
-      bidirChart(netHost, {
+      const netOk = bidirChart(netHost, {
         unit: "bytes/s",
         timestamps: ts,
         stepSec: step,
@@ -179,44 +173,42 @@ export function mount(container, hostCtx) {
         tx: totalTx ? totalTx.values : [],
         rxLabel: "接收",
         txLabel: "发送",
-        empty: { text: "该时间范围暂无网络吞吐数据" },
       });
       const pubSeries = [
         ...pickSeries(payload, "net.public_rx_bps", "avg").map((s) => ({ ...s, label: "公网 ↓ 接收" })),
         ...pickSeries(payload, "net.public_tx_bps", "avg").map((s) => ({ ...s, label: "公网 ↑ 发送" })),
       ];
-      const showPub = pubSeries.length > 0 && hasAnyValue(pubSeries);
-      pubHost.hidden = !showPub;
-      if (showPub) {
-        lineChart(pubHost, {
+      const pubOk = pubSeries.length > 0 && hasAnyValue(pubSeries)
+        && lineChart(pubHost, {
           unit: "bytes/s",
           timestamps: ts,
           stepSec: step,
           series: pubSeries,
           height: 160,
-          empty: { text: "该时间范围暂无公网出口数据" },
         });
-      }
+      pubHost.hidden = !pubOk;
+      netPanelEl.hidden = !netOk && !pubOk;
 
       const tempSeries = [
         ...pickSeries(payload, "temp.cpu_c", "avg").map((s) => ({ ...s, label: "CPU" })),
         ...pickSeries(payload, "temp.gpu_c", "avg").map((s) => ({ ...s, label: "GPU" })),
         ...pickSeries(payload, "disk.temp_c", "avg").map((s) => ({ ...s, label: `磁盘 ${s.labels?.disk || s.labels?.dev || s.label}` })),
       ];
-      lineChart(temp.host, {
+      temp.panelEl.hidden = !lineChart(temp.host, {
         unit: "c",
         timestamps: ts,
         stepSec: step,
         series: tempSeries,
-        empty: { text: "该时间范围暂无温度数据" },
       });
 
       updateTimelines(payload);
+      grid.hidden = chartPanels.every((p) => p.hidden);
     } catch (err) {
       if (destroyed || myGen !== gen) return;
-      for (const target of [memory.host, storage.host, disk.host, netHost, temp.host, coverageHost, serviceHost]) {
-        target.replaceChildren(h("div", { class: "empty" }, `历史加载失败：${err.message || "请求失败"}`));
-      }
+      for (const p of chartPanels) p.hidden = true;
+      grid.hidden = true;
+      errorEl.replaceChildren(pill("crit", `历史加载失败：${err.message || "请求失败"}`, "triangle-alert"));
+      errorEl.hidden = false;
     }
   }
 

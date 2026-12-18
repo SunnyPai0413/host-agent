@@ -4,13 +4,14 @@
 
 import { h, reconcile } from "../core/dom.js";
 import {
-  fmtAgo, fmtDateTime, fmtPct, fmtRate, fmtTemp, isNum, NA,
+  fmtAgo, fmtDateTime, fmtPct, fmtRate, fmtTemp, isNum,
 } from "../core/format.js";
 import { pickSeries, stepOf } from "../core/history.js";
 import { isCollapsed, prefs, setPref, state, toggleCollapsed } from "../core/store.js";
 import { LEVEL_RANK, levelHigh, THRESHOLDS } from "../core/status.js";
+import { isRenderable } from "../core/visibility.js";
 import {
-  chip, emptyBlock, icon, LEVEL_LABEL, missing, pill, progress, roleChip, segmented,
+  chip, emptyBlock, icon, LEVEL_LABEL, pill, progress, roleChip, segmented,
 } from "../ui/components.js";
 import { sparkline } from "../ui/charts.js";
 
@@ -70,32 +71,30 @@ function sparkSeries(name) {
 
 function trend(label, name, key, opts) {
   const sp = sparkSeries(name);
-  const box = h("div", { class: "hc-spark" });
+  if (!sp || !sp[key]) return null;
   const body = h("div");
-  box.append(h("span", { class: "hc-spark-label" }, label), body);
-  if (!sp || !sp[key]) {
-    body.append(h("div", { class: "spark-empty" }, sp ? "未采集" : "加载中…"));
-  } else {
-    sparkline(body, {
-      timestamps: sp.timestamps, stepSec: sp.stepSec, height: 30,
-      series: [{ values: sp[key], color: opts.color }], emptyText: "该范围无数据",
-    });
-  }
-  return box;
+  const rendered = sparkline(body, {
+    timestamps: sp.timestamps, stepSec: sp.stepSec, height: 30,
+    series: [{ values: sp[key], color: opts.color }], emptyText: "该范围无数据",
+  });
+  if (!rendered) return null;
+  return h("div", { class: "hc-spark" }, h("span", { class: "hc-spark-label" }, label), body);
 }
 
 function placeText(m) {
-  if (m.zone) return m.zone;
-  return missing({ kind: "unavailable", note: "未配置位置" });
+  return m.zone || null;
 }
 
 function netCell(m) {
   const pub = isNum(m.pubRxBps) || isNum(m.pubTxBps);
   const rx = pub ? m.pubRxBps : m.rxBps;
   const tx = pub ? m.pubTxBps : m.txBps;
-  if (!isNum(rx) && !isNum(tx)) return { node: missing({ kind: "unavailable", note: false }), scope: null };
+  if (!isNum(rx) && !isNum(tx)) return null;
+  const parts = [];
+  if (isNum(rx)) parts.push(`↓ ${fmtRate(rx)}`);
+  if (isNum(tx)) parts.push(`↑ ${fmtRate(tx)}`);
   return {
-    node: h("span", { class: "num" }, `↓ ${fmtRate(rx)}  ↑ ${fmtRate(tx)}`),
+    node: h("span", { class: "num" }, parts.join("  ")),
     scope: pub ? "公网" : "总计",
   };
 }
@@ -103,7 +102,7 @@ function netCell(m) {
 function osCell(m) {
   if (m.osVersion) return m.osVersion;
   if (m.kernel) return `Linux ${m.kernel}`;
-  return missing({ kind: "unavailable", note: false });
+  return null;
 }
 
 function statusPill(m) {
@@ -115,10 +114,18 @@ function statusPill(m) {
 }
 
 function metric(label, valueNode, { level, bar, sub } = {}) {
+  if (!isRenderable(valueNode)) return null;
   const cell = h("div", { class: `hc-metric ${level || ""}` }, h("span", { class: "hc-label" }, label), h("span", { class: "hc-value num" }, valueNode));
   if (isNum(bar)) cell.append(progress(bar, level));
-  if (sub) cell.append(h("span", { class: "hc-sub" }, sub));
+  if (isRenderable(sub)) cell.append(h("span", { class: "hc-sub" }, sub));
   return cell;
+}
+
+function cardRoles(m) {
+  const items = [];
+  if (m.roles.length) items.push(...m.roles.map(roleChip));
+  if (m.hostClass) items.push(chip(m.hostClass));
+  return items.length ? h("div", { class: "hc-roles" }, ...items) : null;
 }
 
 function cardChildren(m) {
@@ -128,41 +135,46 @@ function cardChildren(m) {
   const tempLevel = levelOfValue(m.tempC, THRESHOLDS.temp);
   const net = netCell(m);
   const failed = m.servicesFailed;
+  const place = placeText(m);
 
   const head = h(
     "div", { class: "hc-head" },
     h("div", { class: "hc-title" }, h("span", { class: "hc-name" }, m.name), statusPill(m)),
-    h("div", { class: "hc-zone" }, icon("map-pin", 13), placeText(m)),
+    place ? h("div", { class: "hc-zone" }, icon("map-pin", 13), place) : null,
   );
-  const roles = h("div", { class: "hc-roles" }, m.roles.length ? m.roles.map(roleChip) : chip("common"), m.hostClass ? chip(m.hostClass) : null);
+  const roles = cardRoles(m);
 
   const issues = m.issues.length
     ? h("div", { class: "hc-issues" }, m.issues.slice(0, 3).map((i) => h("span", { class: `hc-issue ${i.level}` }, i.text)),
       m.issues.length > 3 ? h("span", { class: "hc-issue" }, `+${m.issues.length - 3}`) : null)
     : null;
 
-  const grid = h(
-    "div", { class: `hc-metrics ${dim ? "is-dim" : ""}` },
-    metric("CPU", isNum(m.cpuPct) ? fmtPct(m.cpuPct) : missing({ note: false }), { level: cpuLevel, bar: m.cpuPct }),
-    metric("内存", isNum(m.memPct) ? fmtPct(m.memPct) : missing({ note: false }), { level: memLevel, bar: m.memPct }),
-    metric("网络", net.node, { sub: net.scope }),
-    metric("温度", isNum(m.tempC) ? fmtTemp(m.tempC) : missing({ note: false }), { level: tempLevel }),
-    metric("异常服务", isNum(failed) ? String(failed) : missing({ note: false }), { level: failed > 0 ? "crit" : "" }),
-    metric("系统", h("span", { class: "hc-os" }, osCell(m))),
-  );
+  const metricItems = [
+    metric("CPU", isNum(m.cpuPct) ? fmtPct(m.cpuPct) : null, { level: cpuLevel, bar: m.cpuPct }),
+    metric("内存", isNum(m.memPct) ? fmtPct(m.memPct) : null, { level: memLevel, bar: m.memPct }),
+    metric("网络", net ? net.node : null, { sub: net ? net.scope : null }),
+    metric("温度", isNum(m.tempC) ? fmtTemp(m.tempC) : null, { level: tempLevel }),
+    metric("异常服务", isNum(failed) ? String(failed) : null, { level: failed > 0 ? "crit" : "" }),
+    metric("系统", osCell(m) ? h("span", { class: "hc-os" }, osCell(m)) : null),
+  ].filter(Boolean);
+  const grid = metricItems.length
+    ? h("div", { class: `hc-metrics ${dim ? "is-dim" : ""}` }, ...metricItems)
+    : null;
 
-  const trends = h(
-    "div", { class: "hc-trends" },
+  const trendItems = [
     trend("CPU", m.name, "cpu", { color: "var(--chart-1)" }),
     trend("网络", m.name, "net", { color: "var(--chart-2)" }),
-  );
+  ].filter(Boolean);
+  const trends = trendItems.length ? h("div", { class: "hc-trends" }, ...trendItems) : null;
 
-  const foot = h(
-    "div", { class: "hc-foot" },
-    h("span", { title: m.collectedAt ? fmtDateTime(m.collectedAt) : "" }, icon("clock", 12), m.collectedAt ? `${m.stale ? "最后数据 " : ""}${fmtAgo(m.collectedAt)}` : "尚无数据"),
-    m.stale ? h("span", { class: "na-note stale" }, "数据过期") : null,
-    isNum(m.latencyMs) && m.state === "online" ? h("span", { class: "num" }, `${m.latencyMs} ms`) : null,
-  );
+  const footItems = [];
+  if (m.collectedAt) {
+    footItems.push(h("span", { title: fmtDateTime(m.collectedAt) }, icon("clock", 12), `${m.stale ? "最后数据 " : ""}${fmtAgo(m.collectedAt)}`));
+  }
+  if (m.stale) footItems.push(h("span", { class: "na-note stale" }, "数据过期"));
+  if (isNum(m.latencyMs) && m.state === "online") footItems.push(h("span", { class: "num" }, `${m.latencyMs} ms`));
+  const foot = footItems.length ? h("div", { class: "hc-foot" }, ...footItems) : null;
+
   return [head, roles, issues, grid, trends, foot];
 }
 
@@ -181,6 +193,99 @@ function updateCard(el, m) {
   el.replaceChildren(...cardChildren(m).filter(Boolean));
 }
 
+function roleChips(m) {
+  const items = [];
+  if (m.roles.length) items.push(...m.roles.map(roleChip));
+  if (m.hostClass) items.push(chip(m.hostClass));
+  return items.length ? h("div", { class: "hc-roles" }, ...items) : null;
+}
+
+function valueCell(v, fmt, thr, levelClass) {
+  if (!isNum(v)) return null;
+  const lvl = thr ? levelOfValue(v, thr) : levelClass || "";
+  return h("span", { class: `num ${lvl}` }, fmt(v));
+}
+
+function trendColumnValue(m) {
+  const sp = sparkSeries(m.name);
+  if (!sp || !sp.cpu) return null;
+  const box = h("div");
+  return sparkline(box, { timestamps: sp.timestamps, stepSec: sp.stepSec, height: 24, series: [{ values: sp.cpu, color: "var(--chart-1)" }] }) ? box : null;
+}
+
+const LIST_COLUMNS = [
+  {
+    key: "status", label: "状态", always: true,
+    has: () => true, value: (m) => statusPill(m),
+  },
+  {
+    key: "host", label: "主机", always: true,
+    has: () => true,
+    value: (m) => h("span", null, h("strong", null, m.name), m.domain ? h("div", { class: "muted mono small" }, m.domain) : null),
+  },
+  {
+    key: "zone", label: "位置",
+    has: (m) => Boolean(placeText(m)),
+    value: (m) => (placeText(m) ? h("span", null, icon("map-pin", 12), " ", placeText(m)) : null),
+  },
+  {
+    key: "roles", label: "角色",
+    has: (m) => m.roles.length > 0 || Boolean(m.hostClass),
+    value: (m) => roleChips(m),
+  },
+  {
+    key: "cpu", label: "CPU", className: "r",
+    has: (m) => isNum(m.cpuPct),
+    value: (m) => valueCell(m.cpuPct, fmtPct, THRESHOLDS.cpu),
+  },
+  {
+    key: "mem", label: "内存", className: "r",
+    has: (m) => isNum(m.memPct),
+    value: (m) => valueCell(m.memPct, fmtPct, THRESHOLDS.mem),
+  },
+  {
+    key: "net", label: "网络", className: "r",
+    has: (m) => Boolean(netCell(m)),
+    value: (m) => {
+      const net = netCell(m);
+      if (!net) return null;
+      return h("span", null, net.node, net.scope ? h("span", { class: "muted small" }, ` ${net.scope}`) : null);
+    },
+  },
+  {
+    key: "temp", label: "温度", className: "r",
+    has: (m) => isNum(m.tempC),
+    value: (m) => valueCell(m.tempC, fmtTemp, THRESHOLDS.temp),
+  },
+  {
+    key: "services", label: "异常服务", className: "r",
+    has: (m) => isNum(m.servicesFailed),
+    value: (m) => (isNum(m.servicesFailed) ? h("span", { class: `num ${m.servicesFailed > 0 ? "crit" : ""}` }, String(m.servicesFailed)) : null),
+  },
+  {
+    key: "os", label: "系统",
+    has: (m) => Boolean(osCell(m)),
+    value: (m) => osCell(m),
+  },
+  {
+    key: "updated", label: "更新",
+    has: (m) => Boolean(m.collectedAt),
+    value: (m) => (m.collectedAt ? h("span", { class: "muted" }, fmtAgo(m.collectedAt)) : null),
+  },
+  {
+    key: "cpuTrend", label: "CPU 趋势", className: "list-trend",
+    has: (m) => {
+      const sp = sparkSeries(m.name);
+      return Boolean(sp && sp.cpu && sp.timestamps.length >= 2 && sp.cpu.some(isNum));
+    },
+    value: (m) => trendColumnValue(m),
+  },
+];
+
+function activeColumns(models) {
+  return LIST_COLUMNS.filter((col) => col.always || models.some((m) => col.has(m)));
+}
+
 function createRow(m, onOpen) {
   const tr = h("tr", { class: "clickable", tabindex: "0", dataset: { host: m.name } });
   tr.addEventListener("click", () => onOpen(tr.dataset.host));
@@ -188,31 +293,13 @@ function createRow(m, onOpen) {
   return tr;
 }
 
-function updateRow(tr, m) {
+function updateRow(tr, m, cols) {
   tr.className = `clickable ${m.state === "unreachable" || m.level === "crit" ? "row-crit" : m.level === "warn" ? "row-warn" : ""} ${m.stale ? "is-stale" : ""}`;
-  const net = netCell(m);
-  const sp = sparkSeries(m.name);
-  const trendCell = h("td", { class: "list-trend" });
-  if (sp && sp.cpu) sparkline(trendCell, { timestamps: sp.timestamps, stepSec: sp.stepSec, height: 24, series: [{ values: sp.cpu, color: "var(--chart-1)" }] });
-  else trendCell.append(h("span", { class: "muted" }, sp ? NA : "…"));
-  const val = (v, fmt, thr) => (isNum(v) ? h("span", { class: `num ${thr ? levelOfValue(v, thr) : ""}` }, fmt(v)) : missing({ note: false }));
-  tr.replaceChildren(
-    h("td", null, statusPill(m)),
-    h("td", null, h("strong", null, m.name), m.domain ? h("div", { class: "muted mono small" }, m.domain) : null),
-    h("td", null, placeText(m)),
-    h("td", null, h("div", { class: "hc-roles" }, m.roles.length ? m.roles.map(roleChip) : chip("common"))),
-    h("td", { class: "r" }, val(m.cpuPct, fmtPct, THRESHOLDS.cpu)),
-    h("td", { class: "r" }, val(m.memPct, fmtPct, THRESHOLDS.mem)),
-    h("td", { class: "r" }, net.node, net.scope ? h("span", { class: "muted small" }, ` ${net.scope}`) : null),
-    h("td", { class: "r" }, val(m.tempC, fmtTemp, THRESHOLDS.temp)),
-    h("td", { class: "r" }, isNum(m.servicesFailed) ? h("span", { class: `num ${m.servicesFailed > 0 ? "crit" : ""}` }, String(m.servicesFailed)) : missing({ note: false })),
-    h("td", null, osCell(m)),
-    h("td", { class: "muted" }, m.collectedAt ? fmtAgo(m.collectedAt) : NA),
-    trendCell,
-  );
+  tr.replaceChildren(...cols.map((col) => {
+    const value = col.value(m);
+    return h("td", { class: col.className || null }, isRenderable(value) ? value : null);
+  }));
 }
-
-const LIST_HEAD = ["状态", "主机", "位置", "角色", "CPU", "内存", "网络", "温度", "异常服务", "系统", "更新", "CPU 趋势"];
 
 export function mountHostCollection(root, { getModels, onOpen, withFilters = false }) {
   let query = "";
@@ -330,14 +417,21 @@ export function mountHostCollection(root, { getModels, onOpen, withFilters = fal
       if (el._body._mode !== "cards") { el._body.replaceChildren(); el._body._mode = "cards"; el._body.className = "group-body host-grid"; }
       reconcile(el._body, list.map((m) => [m.name, () => createCard(m, onOpen), (c) => updateCard(c, m)]), el._cards);
     } else {
-      if (el._body._mode !== "list") {
+      const cols = activeColumns(list);
+      const colsKey = cols.map((c) => c.key).join(",");
+      if (el._body._mode !== "list" || el._body._colsKey !== colsKey) {
         el._body.replaceChildren();
         el._body._mode = "list";
+        el._body._colsKey = colsKey;
         el._body.className = "group-body table-wrap glass-inset";
-        const table = h("table", { class: "table host-table" }, h("thead", null, h("tr", null, LIST_HEAD.map((t, i) => h("th", { class: i >= 4 && i <= 8 ? "r" : "" }, t)))), h("tbody"));
+        const table = h("table", { class: "table host-table" },
+          h("thead", null, h("tr", null, ...cols.map((c) => h("th", { class: c.className || null }, c.label)))),
+          h("tbody"),
+        );
         el._body.append(table);
+        el._rows.clear();
       }
-      reconcile(el._body.querySelector("tbody"), list.map((m) => [m.name, () => createRow(m, onOpen), (tr) => updateRow(tr, m)]), el._rows);
+      reconcile(el._body.querySelector("tbody"), list.map((m) => [m.name, () => createRow(m, onOpen), (tr) => updateRow(tr, m, cols)]), el._rows);
     }
   }
 

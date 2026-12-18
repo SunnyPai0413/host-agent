@@ -91,7 +91,7 @@ export function mountNotifications(root, ctx) {
     hostFilter = hostSelect.value;
   }
 
-  const countEl = h("span", { class: "small muted" }, "尚未加载");
+  const countEl = h("span", { class: "small muted" });
   const toolbar = h("div", { class: "toolbar" },
     h("div", { class: "toolbar-group event-filters" },
       h("label", { class: "small muted" }, "主机"), hostSelect,
@@ -163,13 +163,12 @@ export function mountNotifications(root, ctx) {
         h("span", { class: "event-time" }, fmtDateTime(ev.ts)),
         h("span", { class: "event-main" },
           h("span", { class: "event-top" },
-            h("span", { class: "dcg-tag host" }, icon("server", 12), ev.hostname || "—"),
-            chip(EVENT_CATEGORY_LABEL[ev.category] || ev.category || "事件"),
+            ev.hostname ? h("span", { class: "dcg-tag host" }, icon("server", 12), ev.hostname) : null,
+            EVENT_CATEGORY_LABEL[ev.category] ? chip(EVENT_CATEGORY_LABEL[ev.category]) : null,
             sevPill,
             ev.synthetic ? chip("实时推导") : null,
           ),
-          h("span", { class: "event-msg" }, ev.message || ev.event_type || "—"),
-          h("span", { class: "event-source" }, [ev.source, ev.event_type].filter(Boolean).join(" · ")),
+          h("span", { class: "event-msg" }, ev.message || ev.event_type || null),
         ),
         h("span", { class: "icon arrow" }, icon("chevron-right")),
       );

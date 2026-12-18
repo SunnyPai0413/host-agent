@@ -1,8 +1,7 @@
 // Shared presentational building blocks.
 
 import { h } from "../core/dom.js";
-import { GAPS, MISSING_KINDS } from "../core/gaps.js";
-import { NA } from "../core/format.js";
+import { compact, isRenderable } from "../core/visibility.js";
 import { iconSvg } from "./icons.js";
 
 export function icon(name, size) {
@@ -18,37 +17,11 @@ export const ROLE_ICON = { gateway: "globe", storage: "database", compute: "cpu"
 export const LEVEL_LABEL = { ok: "正常", warn: "需关注", crit: "异常", info: "提示", pending: "等待中" };
 
 // ---------------------------------------------------------------------------
-// Missing values
+// Empty states (reserved for meaningful page-level states: no matching search, no nodes)
 // ---------------------------------------------------------------------------
 
-/**
- * Placeholder for a value that is not available.
- * @param {{kind?: string, gap?: string, note?: boolean|string}} opts  kind ∈ MISSING_KINDS; gap = id in GAPS.
- */
-export function missing({ kind = "unavailable", gap = null, note = true } = {}) {
-  const info = gap ? GAPS[gap] : null;
-  const kindText = MISSING_KINDS[kind] || MISSING_KINDS.unavailable;
-  const title = info
-    ? `${kindText}：${info.label}\n所需字段：${info.fields}\n现有来源：${info.source}`
-    : kindText;
-  const wrap = h("span", { class: "na-wrap", title });
-  wrap.append(h("span", { class: "na" }, NA));
-  if (note) wrap.append(h("span", { class: `na-note ${kind}` }, typeof note === "string" ? note : kindText));
-  return wrap;
-}
-
-/** Format a value, or fall back to a typed missing placeholder when it is null/undefined/NaN. */
-export function orMissing(value, format, miss) {
-  if (value === null || value === undefined || (typeof value === "number" && !Number.isFinite(value))) {
-    return missing(miss);
-  }
-  return format ? format(value) : value;
-}
-
-export function emptyBlock(text, miss) {
-  const box = h("div", { class: "empty" }, text);
-  if (miss) box.append(missing({ ...miss, note: miss.note ?? true }));
-  return box;
+export function emptyBlock(text) {
+  return h("div", { class: "empty" }, text);
 }
 
 // ---------------------------------------------------------------------------
@@ -95,55 +68,87 @@ export function segmented(options, value, onChange, { label } = {}) {
 // Composite blocks
 // ---------------------------------------------------------------------------
 
-/** Label/value tile. `value === null` renders the missing placeholder described by `miss`. */
-export function tile({ label, value, unit, sub, level, miss, wide, iconName, stale }) {
-  const isMissing = value === null || value === undefined;
-  const valueEl = h("div", { class: "tile-value" });
-  if (isMissing) valueEl.append(missing(miss || { kind: "unavailable" }));
-  else {
-    valueEl.append(value);
-    if (unit) valueEl.append(h("small", null, unit));
-  }
+/** Label/value tile. Tiles without a real value are omitted entirely. */
+export function tile({ label, value, unit, sub, level, wide, iconName, stale }) {
+  if (!isRenderable(value)) return null;
+  const valueEl = h("div", { class: "tile-value" }, value);
+  if (unit) valueEl.append(h("small", null, unit));
   const el = h(
     "div",
-    { class: `tile ${level === "warn" || level === "crit" ? level : ""} ${isMissing ? "is-missing" : ""} ${wide ? "wide" : ""}` },
+    { class: `tile ${level === "warn" || level === "crit" ? level : ""} ${wide ? "wide" : ""}` },
     h("div", { class: "tile-label" }, iconName ? icon(iconName) : null, label),
     valueEl,
   );
   if (stale) el.append(h("div", { class: "tile-sub na-note stale" }, `数据过期 · ${stale}`));
-  if (sub) el.append(h("div", { class: "tile-sub" }, sub));
+  if (isRenderable(sub)) el.append(h("div", { class: "tile-sub" }, sub));
   return el;
 }
 
 export function tiles(...items) {
-  return h("div", { class: "tiles" }, items.filter(Boolean));
+  const children = compact(items);
+  if (!children.length) return null;
+  return h("div", { class: "tiles" }, children);
 }
 
 export function panel(title, { iconName, actions, sub, className = "" } = {}, ...children) {
+  const content = compact(children);
+  if (!content.length) return null;
   const head = h(
     "div",
     { class: "panel-head" },
     h("h3", null, iconName ? icon(iconName) : null, title),
-    sub ? h("span", { class: "panel-sub" }, sub) : null,
+    isRenderable(sub) ? h("span", { class: "panel-sub" }, sub) : null,
     actions ? h("div", { class: "spacer" }, actions) : null,
   );
-  return h("section", { class: `panel glass ${className}` }, head, ...children);
+  return h("section", { class: `panel glass ${className}` }, head, ...content);
 }
 
 export function kv(pairs) {
+  const items = (pairs || []).filter(([, value]) => isRenderable(value));
+  if (!items.length) return null;
   const dl = h("dl", { class: "kv" });
-  for (const [k, v] of pairs) dl.append(h("dt", null, k), h("dd", null, v === null || v === undefined ? missing({ note: false }) : v));
+  for (const [k, v] of items) dl.append(h("dt", null, k), h("dd", null, v));
   return dl;
 }
 
 export function statCard({ iconName, label, value, sub, level }) {
+  if (!isRenderable(value)) return null;
   return h(
     "article",
     { class: `stat glass ${level === "warn" || level === "crit" ? `stat-${level}` : ""}` },
     h("div", { class: "stat-head" }, h("span", { class: "stat-icon" }, icon(iconName)), h("span", { class: "stat-label" }, label)),
     h("div", { class: "stat-value" }, value),
-    h("div", { class: "stat-sub" }, sub),
+    isRenderable(sub) ? h("div", { class: "stat-sub" }, sub) : null,
   );
+}
+
+/**
+ * Dynamic table: columns and rows that contain no renderable value are dropped,
+ * so tables never render placeholder dashes or permanently empty columns.
+ * columns: [{ label, className?, value(row) => Node|string|number|null }]
+ */
+export function dataTable(columns, rows, { rowClass, empty = null } = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length || !columns || !columns.length) return empty;
+  const activeColumns = columns.filter((col) => list.some((row) => isRenderable(col.value(row))));
+  if (!activeColumns.length) return empty;
+  const bodyRows = [];
+  for (const row of list) {
+    const values = activeColumns.map((col) => col.value(row));
+    if (!values.some(isRenderable)) continue;
+    const cells = activeColumns.map((col, index) => h(
+      "td",
+      { class: col.className || null },
+      isRenderable(values[index]) ? values[index] : null,
+    ));
+    bodyRows.push(h("tr", { class: rowClass ? rowClass(row) : null }, ...cells));
+  }
+  if (!bodyRows.length) return empty;
+  return h("div", { class: "table-wrap glass-inset" },
+    h("table", { class: "table" },
+      h("thead", null, h("tr", null, ...activeColumns.map((col) => h("th", { class: col.className || null }, col.label)))),
+      h("tbody", null, ...bodyRows),
+    ));
 }
 
 // ---------------------------------------------------------------------------

@@ -94,7 +94,7 @@
 .empty .na-note { margin-top: 4px; }
 
 /* Tiles: compact label/value blocks used in grids. */
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: var(--space-3); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: var(--space-3); }
 .tile {
   padding: 12px 14px; border-radius: var(--radius-sm); background: var(--glass-soft);
   border: 1px solid var(--glass-border); display: flex; flex-direction: column; gap: 4px; min-width: 0;

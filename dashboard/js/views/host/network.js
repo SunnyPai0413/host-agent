@@ -3,138 +3,231 @@
 import { adaptNetwork } from "../../core/adapt.js";
 import { h, keepScroll, replace } from "../../core/dom.js";
 import {
-  fmtBytes, fmtDateTime, fmtInt, fmtMbps, fmtMs, fmtNum, fmtPct, fmtRate, isNum,
+  fmtBytes, fmtDateTime, fmtInt, fmtMbps, fmtMs, fmtNum, fmtPct, fmtRate, isNum, toMs,
 } from "../../core/format.js";
 import { monthPublicTraffic, pickSeries } from "../../core/history.js";
+import { isRenderable } from "../../core/visibility.js";
 import {
-  chip, emptyBlock, missing, panel, pill, tile, tiles,
+  chip, dataTable, panel, pill, tile, tiles,
 } from "../../ui/components.js";
 import { bidirChart, lineChart } from "../../ui/charts.js";
 
+function dateTimeOrNull(value) {
+  return toMs(value) === null ? null : fmtDateTime(value);
+}
+
+function trafficText(rx, tx) {
+  const parts = [];
+  if (isNum(rx)) parts.push(`↓ ${fmtRate(rx)}`);
+  if (isNum(tx)) parts.push(`↑ ${fmtRate(tx)}`);
+  return parts.length ? parts.join(" · ") : null;
+}
+
 function familyCell(fam) {
-  if (!fam) return missing({ note: false });
-  const parts = [fam.state || "unknown"];
+  if (!fam) return null;
+  const parts = [];
+  if (fam.state && String(fam.state).toLowerCase() !== "unknown") parts.push(fam.state);
   if (isNum(fam.rttMs)) parts.push(fmtMs(fam.rttMs));
   if (isNum(fam.lossPct)) parts.push(fmtPct(fam.lossPct));
-  return parts.join(" · ");
+  return parts.length ? parts.join(" · ") : null;
 }
 
 function interfaceTable(net) {
-  if (!net.interfaces.length) return emptyBlock("未发现网络接口数据");
-  return h("div", { class: "table-wrap glass-inset" },
-    h("table", { class: "table" },
-      h("thead", null, h("tr", null,
-        h("th", null, "接口"), h("th", null, "链路状态"), h("th", null, "出口"),
-        h("th", null, "地址"), h("th", { class: "r" }, "接收 / 发送"), h("th", { class: "r" }, "PPS (收/发)"),
-        h("th", { class: "r" }, "错包 / 丢包"), h("th", { class: "r" }, "协商速率"), h("th", null, "驱动 / MAC"),
-      )),
-      h("tbody", null, ...net.interfaces.map((iface) => {
+  if (!net.interfaces.length) return null;
+  return dataTable([
+    { label: "接口", className: "mono", value: (iface) => iface.name },
+    {
+      label: "链路状态",
+      value: (iface) => {
         const stateText = iface.oper || (iface.live ? "live" : null);
-        const statePill = stateText
-          ? (stateText === "up" || stateText === "live" ? pill("ok", stateText) : pill("warn", stateText))
-          : missing({ note: false });
-        const hasRates = isNum(iface.rxBps) || isNum(iface.txBps);
-        return h("tr", null,
-          h("td", { class: "mono" }, iface.name),
-          h("td", null, statePill),
-          h("td", null, iface.isPublic ? chip("公网出口") : "—"),
-          h("td", { class: "small mono" }, iface.addresses.length
-            ? iface.addresses.map((a) => `${a.local}/${a.prefixlen}`).join(", ")
-            : missing({ note: false })),
-          h("td", { class: "r num" }, hasRates ? `↓ ${fmtRate(iface.rxBps)} · ↑ ${fmtRate(iface.txBps)}` : missing({ note: false })),
-          h("td", { class: "r num" }, isNum(iface.rxPps) || isNum(iface.txPps) ? `${fmtNum(iface.rxPps, 0)} / ${fmtNum(iface.txPps, 0)}` : missing({ note: false })),
-          h("td", { class: "r num" }, isNum(iface.errorsDelta) || isNum(iface.dropsDelta) ? `${fmtInt(iface.errorsDelta)} / ${fmtInt(iface.dropsDelta)}` : missing({ note: false })),
-          h("td", { class: "r num" }, isNum(iface.speedMbps) ? fmtMbps(iface.speedMbps) : missing({ note: false })),
-          h("td", null, h("div", { class: "small" }, iface.driver || "—"), h("div", { class: "mono small muted" }, iface.mac || "")),
+        if (!stateText) return null;
+        return stateText === "up" || stateText === "live" ? pill("ok", stateText) : pill("warn", stateText);
+      },
+    },
+    { label: "出口", value: (iface) => (iface.isPublic ? chip("公网出口") : null) },
+    {
+      label: "地址",
+      className: "small mono",
+      value: (iface) => (iface.addresses.length
+        ? iface.addresses.map((a) => (isNum(a.prefixlen) ? `${a.local}/${a.prefixlen}` : a.local)).join(", ")
+        : null),
+    },
+    {
+      label: "接收 / 发送",
+      className: "r num",
+      value: (iface) => {
+        const parts = [];
+        if (isNum(iface.rxBps)) parts.push(`↓ ${fmtRate(iface.rxBps)}`);
+        if (isNum(iface.txBps)) parts.push(`↑ ${fmtRate(iface.txBps)}`);
+        return parts.length ? parts.join(" · ") : null;
+      },
+    },
+    {
+      label: "PPS (收 / 发)",
+      className: "r num",
+      value: (iface) => {
+        if (isNum(iface.rxPps) && isNum(iface.txPps)) return `${fmtNum(iface.rxPps, 0)} / ${fmtNum(iface.txPps, 0)}`;
+        const parts = [];
+        if (isNum(iface.rxPps)) parts.push(`收 ${fmtNum(iface.rxPps, 0)}`);
+        if (isNum(iface.txPps)) parts.push(`发 ${fmtNum(iface.txPps, 0)}`);
+        return parts.length ? parts.join(" · ") : null;
+      },
+    },
+    {
+      label: "错包 / 丢包",
+      className: "r num",
+      value: (iface) => {
+        const parts = [];
+        if (isNum(iface.errorsDelta)) parts.push(`错 ${fmtInt(iface.errorsDelta)}`);
+        if (isNum(iface.dropsDelta)) parts.push(`丢 ${fmtInt(iface.dropsDelta)}`);
+        return parts.length ? parts.join(" · ") : null;
+      },
+    },
+    { label: "协商速率", className: "r num", value: (iface) => (isNum(iface.speedMbps) ? fmtMbps(iface.speedMbps) : null) },
+    {
+      label: "驱动 / MAC",
+      value: (iface) => {
+        if (!iface.driver && !iface.mac) return null;
+        return h("div", null,
+          iface.driver ? h("div", { class: "small" }, iface.driver) : null,
+          iface.mac ? h("div", { class: "mono small muted" }, iface.mac) : null,
         );
-      })),
-    ));
+      },
+    },
+  ], net.interfaces);
 }
 
 function wanTable(wan) {
-  if (!wan.lines.length) return emptyBlock("暂无 Multi-WAN 线路数据");
+  if (!wan || !wan.lines.length) return null;
   const activeNames = new Set(Object.values(wan.active || {}).filter(Boolean));
-  return h("div", { class: "table-wrap glass-inset" },
-    h("table", { class: "table" },
-      h("thead", null, h("tr", null,
-        h("th", null, "线路"), h("th", null, "接口 / 运营商"), h("th", null, "载波"),
-        h("th", null, "IPv4"), h("th", null, "IPv6"), h("th", null, "IPv6 PD 前缀"),
-      )),
-      h("tbody", null, ...wan.lines.map((line) => h(
-        "tr", null,
-        h("td", null, h("strong", { class: "mono" }, line.name), activeNames.has(line.name) ? h("span", { class: "ml-2" }, chip("活动")) : null),
-        h("td", null, h("div", { class: "mono small" }, line.interface || "—"), h("div", { class: "small muted" }, line.provider || "")),
-        h("td", null, line.carrier ? pill("ok", "有载波") : pill("crit", "无载波")),
-        h("td", { class: "small" }, familyCell(line.v4)),
-        h("td", { class: "small" }, familyCell(line.v6)),
-        h("td", { class: "mono small" }, line.pd.length ? line.pd.join(", ") : "—"),
-      ))),
-    ));
+  return dataTable([
+    {
+      label: "线路",
+      value: (line) => h("span", null,
+        h("strong", { class: "mono" }, line.name),
+        activeNames.has(line.name) ? h("span", { class: "ml-2" }, chip("活动")) : null,
+      ),
+    },
+    {
+      label: "接口 / 运营商",
+      value: (line) => {
+        if (!line.interface && !line.provider) return null;
+        return h("div", null,
+          line.interface ? h("div", { class: "mono small" }, line.interface) : null,
+          line.provider ? h("div", { class: "small muted" }, line.provider) : null,
+        );
+      },
+    },
+    {
+      label: "载波",
+      value: (line) => {
+        if (typeof line.carrier !== "boolean") return null;
+        return line.carrier ? pill("ok", "有载波") : pill("crit", "无载波");
+      },
+    },
+    { label: "IPv4", className: "small", value: (line) => familyCell(line.v4) },
+    { label: "IPv6", className: "small", value: (line) => familyCell(line.v6) },
+    { label: "IPv6 PD 前缀", className: "mono small", value: (line) => (line.pd.length ? line.pd.join(", ") : null) },
+  ], wan.lines);
 }
 
 function tunnelsTable(tunnels) {
-  if (!tunnels.length) return emptyBlock("未发现 WireGuard / Tailscale 或其他隧道接口");
-  return h("div", { class: "table-wrap glass-inset" },
-    h("table", { class: "table" },
-      h("thead", null, h("tr", null,
-        h("th", null, "类型"), h("th", null, "名称 / 接口"), h("th", null, "对端 / 端点"),
-        h("th", null, "状态"), h("th", null, "最近握手"), h("th", { class: "r" }, "收发流量"),
-      )),
-      h("tbody", null, ...tunnels.map((t) => h(
-        "tr", null,
-        h("td", null, chip(t.type)),
-        h("td", null, h("strong", { class: "mono" }, t.name), t.interface && t.interface !== t.name ? h("div", { class: "small muted mono" }, t.interface) : null),
-        h("td", { class: "small mono" }, [t.peer, t.endpoint].filter(Boolean).join(" · ") || "—"),
-        h("td", null, /online|connected|active/i.test(String(t.state)) ? pill("ok", t.state) : /down|offline|failed/i.test(String(t.state)) ? pill("crit", t.state) : pill("", t.state || "unknown")),
-        h("td", { class: "small" }, t.lastHandshake ? fmtDateTime(t.lastHandshake) : "—"),
-        h("td", { class: "r num" }, isNum(t.rxBytes) || isNum(t.txBytes) ? `↓ ${fmtBytes(t.rxBytes)} · ↑ ${fmtBytes(t.txBytes)}` : "—"),
-      ))),
-    ));
+  if (!tunnels.length) return null;
+  return dataTable([
+    { label: "类型", value: (t) => (t.type ? chip(t.type) : null) },
+    {
+      label: "名称 / 接口",
+      value: (t) => {
+        const name = t.name || t.interface;
+        if (!name) return null;
+        return h("span", null,
+          h("strong", { class: "mono" }, name),
+          t.interface && t.interface !== name ? h("div", { class: "small muted mono" }, t.interface) : null,
+        );
+      },
+    },
+    {
+      label: "对端 / 端点",
+      className: "small mono",
+      value: (t) => {
+        const parts = [t.peer, t.endpoint].filter(isRenderable);
+        return parts.length ? parts.join(" · ") : null;
+      },
+    },
+    {
+      label: "状态",
+      value: (t) => {
+        if (!t.state) return null;
+        const s = String(t.state);
+        if (/online|connected|active/i.test(s)) return pill("ok", s);
+        if (/down|offline|failed/i.test(s)) return pill("crit", s);
+        return pill("", s);
+      },
+    },
+    { label: "最近握手", className: "small", value: (t) => dateTimeOrNull(t.lastHandshake) },
+    {
+      label: "收发流量",
+      className: "r num",
+      value: (t) => {
+        const parts = [];
+        if (isNum(t.rxBytes)) parts.push(`↓ ${fmtBytes(t.rxBytes)}`);
+        if (isNum(t.txBytes)) parts.push(`↑ ${fmtBytes(t.txBytes)}`);
+        return parts.length ? parts.join(" · ") : null;
+      },
+    },
+  ], tunnels);
 }
 
 function routeSummary(routes) {
   const defaults = [...(routes.default4 || []), ...(routes.default6 || [])];
   const rules = [...(routes.rules4 || []), ...(routes.rules6 || [])];
-  const defaultTable = defaults.length
-    ? h("div", { class: "table-wrap glass-inset" },
-      h("table", { class: "table" },
-        h("thead", null, h("tr", null,
-          h("th", null, "族"), h("th", null, "目标"), h("th", null, "网关 / 出口"),
-          h("th", null, "设备"), h("th", null, "表"), h("th", null, "协议 / 度量"),
-        )),
-        h("tbody", null, ...defaults.map((r) => h(
-          "tr", null,
-          h("td", null, chip(r.dst === "default" && routes.default6?.includes(r) ? "IPv6" : (routes.default6?.includes(r) ? "IPv6" : "IPv4"))),
-          h("td", { class: "mono small" }, r.dst),
-          h("td", { class: "mono small" }, r.gateway || r.prefsrc || "—"),
-          h("td", { class: "mono small" }, r.dev || "—"),
-          h("td", { class: "mono small" }, r.table != null ? String(r.table) : "—"),
-          h("td", { class: "small" }, [r.protocol, isNum(r.metric) ? `metric ${r.metric}` : null].filter(Boolean).join(" · ") || "—"),
-        ))),
-      ))
-    : emptyBlock("未发现默认路由");
-  const ruleTable = rules.length
-    ? h("div", { class: "table-wrap glass-inset" },
-      h("table", { class: "table" },
-        h("thead", null, h("tr", null,
-          h("th", { class: "r" }, "优先级"), h("th", null, "源 / 目标"), h("th", null, "动作"),
-          h("th", null, "表"), h("th", null, "fwmark"), h("th", null, "设备"),
-        )),
-        h("tbody", null, ...rules.map((r) => h(
-          "tr", null,
-          h("td", { class: "r num" }, isNum(r.priority) ? String(r.priority) : "—"),
-          h("td", { class: "mono small" }, [r.src, r.dst].filter(Boolean).join(" → ") || "—"),
-          h("td", { class: "small" }, r.action || "—"),
-          h("td", { class: "mono small" }, r.table != null ? String(r.table) : "—"),
-          h("td", { class: "mono small" }, r.fwmark || "—"),
-          h("td", { class: "mono small" }, r.dev || r.iif || r.oif || "—"),
-        ))),
-      ))
-    : emptyBlock("未发现策略路由规则");
-  return h("div", { class: "stack" },
-    h("div", { class: "role-sub" }, h("h4", null, "默认路由"), defaultTable),
-    h("div", { class: "role-sub" }, h("h4", null, "策略路由规则"), ruleTable),
-  );
+  const children = [];
+  const defaultTable = defaults.length ? dataTable([
+    {
+      label: "族",
+      value: (r) => chip(r.family === "ipv6" ? "IPv6" : "IPv4"),
+    },
+    { label: "目标", className: "mono small", value: (r) => r.dst || null },
+    {
+      label: "网关 / 源地址",
+      className: "mono small",
+      value: (r) => {
+        const parts = [r.gateway, r.prefsrc].filter(isRenderable);
+        return parts.length ? parts.join(" · ") : null;
+      },
+    },
+    { label: "设备", className: "mono small", value: (r) => r.dev || null },
+    { label: "表", className: "mono small", value: (r) => (r.table != null ? String(r.table) : null) },
+    {
+      label: "协议 / 度量",
+      className: "small",
+      value: (r) => {
+        const parts = [];
+        if (r.protocol) parts.push(r.protocol);
+        if (isNum(r.metric)) parts.push(`metric ${r.metric}`);
+        return parts.length ? parts.join(" · ") : null;
+      },
+    },
+  ], defaults) : null;
+  if (defaultTable) children.push(h("div", { class: "role-sub" }, h("h4", null, "默认路由"), defaultTable));
+
+  const ruleTable = rules.length ? dataTable([
+    { label: "优先级", className: "r num", value: (r) => (isNum(r.priority) ? String(r.priority) : null) },
+    {
+      label: "源 / 目标",
+      className: "mono small",
+      value: (r) => {
+        const parts = [r.src, r.dst].filter(isRenderable);
+        return parts.length ? parts.join(" → ") : null;
+      },
+    },
+    { label: "动作", className: "small", value: (r) => r.action || null },
+    { label: "表", className: "mono small", value: (r) => (r.table != null ? String(r.table) : null) },
+    { label: "fwmark", className: "mono small", value: (r) => r.fwmark || null },
+    { label: "设备", className: "mono small", value: (r) => r.dev || r.iif || r.oif || null },
+  ], rules) : null;
+  if (ruleTable) children.push(h("div", { class: "role-sub" }, h("h4", null, "策略路由规则"), ruleTable));
+  return children.length ? h("div", { class: "stack" }, ...children) : null;
 }
 
 export function mount(container, hostCtx) {
@@ -152,17 +245,22 @@ export function mount(container, hostCtx) {
   const ifaceChart = h("div", { class: "chart-host" });
   const rttChart = h("div", { class: "chart-host" });
   const lossChart = h("div", { class: "chart-host" });
-  const wanHistory = h("div", { class: "charts-grid span-2" },
-    panel("WAN RTT 趋势", { iconName: "activity", className: "chart-panel" }, rttChart),
-    panel("WAN 丢包率趋势", { iconName: "activity", className: "chart-panel" }, lossChart),
-  );
-  const historyGrid = h("div", { class: "charts-grid" },
-    panel("网络总吞吐（双向）", { iconName: "network", className: "chart-panel" }, totalChart),
-    panel("公网出口吞吐", { iconName: "globe", className: "chart-panel" }, publicChart),
-    panel("分接口吞吐对比", { iconName: "network", className: "chart-panel span-2" }, ifaceChart),
+  const totalPanel = panel("网络总吞吐（双向）", { iconName: "network", className: "chart-panel" }, totalChart);
+  const publicPanel = panel("公网出口吞吐", { iconName: "globe", className: "chart-panel" }, publicChart);
+  const ifacePanel = panel("分接口吞吐对比", { iconName: "network", className: "chart-panel span-2" }, ifaceChart);
+  const rttPanel = panel("WAN RTT 趋势", { iconName: "activity", className: "chart-panel" }, rttChart);
+  const lossPanel = panel("WAN 丢包率趋势", { iconName: "activity", className: "chart-panel" }, lossChart);
+  const wanPanels = [rttPanel, lossPanel].filter(Boolean);
+  const wanHistory = wanPanels.length ? h("div", { class: "charts-grid span-2" }, ...wanPanels) : null;
+  const historyPanels = [totalPanel, publicPanel, ifacePanel].filter(Boolean);
+  for (const p of [...historyPanels, ...wanPanels]) p.hidden = true;
+  if (wanHistory) wanHistory.hidden = true;
+  const historyGrid = h("div", { class: "charts-grid", hidden: true },
+    ...historyPanels,
     wanHistory,
   );
-  container.replaceChildren(live, historyGrid);
+  const errorEl = h("div", { class: "section-note", hidden: true });
+  container.replaceChildren(live, errorEl, historyGrid);
 
   async function refreshMonth(force = false) {
     if (destroyed || monthLoading) return;
@@ -184,87 +282,80 @@ export function mount(container, hostCtx) {
   }
 
   function renderLive() {
-    const model = getModel();
     const net = adaptNetwork(getCur(), getInv());
-    const roles = model.roles || [];
-    const hasGateway = roles.includes("gateway") || Boolean(net.wan);
-    wanHistory.hidden = !hasGateway;
 
     const pd = [];
     if (net.wan) for (const line of net.wan.lines) for (const p of line.pd) if (p && !pd.includes(p)) pd.push(p);
 
-    const addresses = panel("地址信息", { iconName: "globe" },
-      tiles(
-        tile({
-          label: "公网 IPv4",
-          value: net.publicIpv4 || (net.publicIpv4All.length ? net.publicIpv4All.join(", ") : null),
-          miss: { kind: "unavailable", note: "未检测到公网 IPv4" },
-        }),
-        tile({
-          label: "公网 IPv6",
-          value: net.publicIpv6 || (net.publicIpv6All.length ? net.publicIpv6All.join(", ") : null),
-          miss: { kind: "unavailable", note: "未检测到公网 IPv6" },
-        }),
-        tile({
-          label: "内网 IP",
-          value: net.lanIps.length ? net.lanIps.join(", ") : null,
-          miss: { kind: "unavailable", note: "未检测到内网地址" },
-        }),
-        tile({
-          label: "Tailscale IP",
-          value: net.tailscaleIps.length ? net.tailscaleIps.join(", ") : null,
-          miss: { kind: "unavailable", note: "未检测到 Tailscale 地址" },
-        }),
-        tile({
-          label: "Multi-WAN IPv6 PD 前缀",
-          value: pd.length ? pd.join(", ") : null,
-          miss: { kind: "unavailable", note: "无 Multi-WAN PD 数据" },
-        }),
-      ));
+    const addressTiles = tiles(
+      tile({
+        label: "公网 IPv4",
+        value: net.publicIpv4 || (net.publicIpv4All.length ? net.publicIpv4All.join(", ") : null),
+      }),
+      tile({
+        label: "公网 IPv6",
+        value: net.publicIpv6 || (net.publicIpv6All.length ? net.publicIpv6All.join(", ") : null),
+      }),
+      tile({ label: "内网 IP", value: net.lanIps.length ? net.lanIps.join(", ") : null }),
+      tile({ label: "Tailscale IP", value: net.tailscaleIps.length ? net.tailscaleIps.join(", ") : null }),
+      tile({ label: "Multi-WAN IPv6 PD 前缀", value: pd.length ? pd.join(", ") : null }),
+    );
+    const addresses = addressTiles ? panel("地址信息", { iconName: "globe" }, addressTiles) : null;
 
-    const monthTiles = tiles(
+    const monthSub = month && isNum(month.since)
+      ? (isNum(month.until)
+        ? `统计区间：${fmtDateTime(month.since * 1000)} → ${fmtDateTime(month.until * 1000)}`
+        : `自 ${fmtDateTime(month.since * 1000)} 至今`)
+      : null;
+    const trafficTiles = tiles(
       tile({
         label: "当月公网累计接收",
         value: month && isNum(month.rxBytes) ? fmtBytes(month.rxBytes) : null,
-        sub: month && month.since ? `统计区间：${fmtDateTime(month.since * 1000)} → ${fmtDateTime(month.until * 1000)}` : null,
-        miss: { kind: "unavailable", note: monthLoading ? "正在统计…" : "暂无当月累计数据" },
+        sub: monthSub,
       }),
       tile({
         label: "当月公网累计发送",
         value: month && isNum(month.txBytes) ? fmtBytes(month.txBytes) : null,
-        miss: { kind: "unavailable", note: monthLoading ? "正在统计…" : "暂无当月累计数据" },
       }),
       tile({
         label: "实时总吞吐",
-        value: isNum(net.totalRxBps) || isNum(net.totalTxBps) ? `↓ ${fmtRate(net.totalRxBps)} · ↑ ${fmtRate(net.totalTxBps)}` : null,
+        value: trafficText(net.totalRxBps, net.totalTxBps),
         stale: net.stale ? "采样超时" : null,
-        miss: { kind: "unavailable", note: "暂无采样" },
       }),
       tile({
         label: "公网实时吞吐",
-        value: isNum(net.publicRxBps) || isNum(net.publicTxBps) ? `↓ ${fmtRate(net.publicRxBps)} · ↑ ${fmtRate(net.publicTxBps)}` : null,
-        miss: { kind: "unavailable", note: "暂无公网出口样本" },
+        value: trafficText(net.publicRxBps, net.publicTxBps),
+        stale: net.stale ? "采样超时" : null,
       }),
     );
+    const traffic = trafficTiles ? panel("流量与吞吐", { iconName: "arrow-left-right" }, trafficTiles) : null;
 
-    const panels = [
-      addresses,
-      panel("公网累计流量与吞吐", { iconName: "arrow-left-right" }, monthTiles),
-      panel("网络接口", { iconName: "network", sub: `${net.interfaces.length} 个接口` }, interfaceTable(net)),
-      panel("隧道连接状态", { iconName: "git-branch", sub: `${net.tunnels.length} 条隧道` }, tunnelsTable(net.tunnels)),
-      panel("默认路由与策略路由", { iconName: "git-branch" }, routeSummary(net.routes)),
-    ];
-    if (net.wan) {
-      const active = net.wan.active || {};
-      panels.push(panel(
-        "WAN 链路状态（Multi-WAN）",
-        { iconName: "activity", sub: `活动：IPv4 ${active.ipv4 || "—"} · IPv6 ${active.ipv6 || "—"}` },
-        wanTable(net.wan),
-      ));
-    } else if (hasGateway) {
-      panels.push(panel("WAN 链路状态（Multi-WAN）", { iconName: "activity" },
-        emptyBlock("未配置 Multi-WAN 状态文件或暂无数据")));
+    const interfaces = interfaceTable(net);
+    const interfacePanel = interfaces
+      ? panel("网络接口", { iconName: "network", sub: `${net.interfaces.length} 个接口` }, interfaces)
+      : null;
+    const tunnels = tunnelsTable(net.tunnels);
+    const tunnelPanel = tunnels
+      ? panel("隧道连接状态", { iconName: "git-branch", sub: `${net.tunnels.length} 条隧道` }, tunnels)
+      : null;
+    const routes = routeSummary(net.routes);
+    const routePanel = routes ? panel("默认路由与策略路由", { iconName: "git-branch" }, routes) : null;
+
+    let wanPanel = null;
+    const wan = wanTable(net.wan);
+    if (wan) {
+      const active = (net.wan && net.wan.active) || {};
+      const activeParts = [];
+      if (active.ipv4) activeParts.push(`IPv4 ${active.ipv4}`);
+      if (active.ipv6) activeParts.push(`IPv6 ${active.ipv6}`);
+      wanPanel = panel("WAN 链路状态（Multi-WAN）", {
+        iconName: "activity",
+        sub: activeParts.length ? `活动：${activeParts.join(" · ")}` : null,
+      }, wan);
     }
+
+    const panels = [addresses, traffic, interfacePanel, tunnelPanel, routePanel, wanPanel].filter(Boolean);
+    live.hidden = !panels.length;
     keepScroll(() => replace(live, ...panels));
   }
 
@@ -281,57 +372,65 @@ export function mount(container, hostCtx) {
       if (destroyed || myGen !== gen) return;
       const ts = payload.timestamps || [];
       const step = payload.step_sec || null;
+      errorEl.hidden = true;
+      errorEl.replaceChildren();
 
       const totalRx = pickSeries(payload, "net.total_rx_bps", "avg")[0];
       const totalTx = pickSeries(payload, "net.total_tx_bps", "avg")[0];
-      bidirChart(totalChart, {
+      const totalOk = totalPanel && bidirChart(totalChart, {
         unit: "bytes/s", timestamps: ts, stepSec: step,
         rx: totalRx ? totalRx.values : [], tx: totalTx ? totalTx.values : [],
         rxLabel: "接收", txLabel: "发送",
-        empty: { text: "该时间范围暂无总吞吐数据" },
       });
+      if (totalPanel) totalPanel.hidden = !totalOk;
 
       const pubSeries = [
         ...pickSeries(payload, "net.public_rx_bps", "avg").map((s) => ({ ...s, label: "公网 ↓ 接收" })),
         ...pickSeries(payload, "net.public_tx_bps", "avg").map((s) => ({ ...s, label: "公网 ↑ 发送" })),
       ];
-      lineChart(publicChart, {
+      const publicOk = publicPanel && lineChart(publicChart, {
         unit: "bytes/s", timestamps: ts, stepSec: step,
         series: pubSeries,
-        empty: { text: "该时间范围暂无公网出口数据" },
       });
+      if (publicPanel) publicPanel.hidden = !publicOk;
 
       const ifaceSeries = [
         ...pickSeries(payload, "net.iface_rx_bps", "avg").map((s) => ({ ...s, label: `${s.labels?.iface || s.label} 接收` })),
         ...pickSeries(payload, "net.iface_tx_bps", "avg").map((s) => ({ ...s, label: `${s.labels?.iface || s.label} 发送` })),
       ];
-      lineChart(ifaceChart, {
+      const ifaceOk = ifacePanel && lineChart(ifaceChart, {
         unit: "bytes/s", timestamps: ts, stepSec: step,
         series: ifaceSeries,
-        empty: { text: "该时间范围暂无分接口吞吐数据" },
       });
+      if (ifacePanel) ifacePanel.hidden = !ifaceOk;
 
       const rttSeries = pickSeries(payload, "wan.rtt_ms", "avg").map((s) => ({
         ...s, label: `${s.labels?.line || s.label}${s.labels?.family ? ` ${s.labels.family}` : ""}`,
       }));
-      lineChart(rttChart, {
+      const rttOk = rttPanel && lineChart(rttChart, {
         unit: "ms", timestamps: ts, stepSec: step,
         series: rttSeries,
-        empty: { text: "该时间范围暂无 WAN RTT 数据" },
       });
+      if (rttPanel) rttPanel.hidden = !rttOk;
       const lossSeries = pickSeries(payload, "wan.loss_pct", "avg").map((s) => ({
         ...s, label: `${s.labels?.line || s.label}${s.labels?.family ? ` ${s.labels.family}` : ""}`,
       }));
-      lineChart(lossChart, {
+      const lossOk = lossPanel && lineChart(lossChart, {
         unit: "pct", timestamps: ts, stepSec: step,
         series: lossSeries,
-        empty: { text: "该时间范围暂无 WAN 丢包数据" },
       });
+      if (lossPanel) lossPanel.hidden = !lossOk;
+      if (wanHistory) wanHistory.hidden = wanPanels.every((p) => p.hidden);
+      const visibleHistory = [totalPanel, publicPanel, ifacePanel].filter(Boolean);
+      const anyWan = wanHistory && !wanHistory.hidden;
+      historyGrid.hidden = visibleHistory.every((p) => p.hidden) && !anyWan;
     } catch (err) {
       if (destroyed || myGen !== gen) return;
-      for (const target of [totalChart, publicChart, ifaceChart, rttChart, lossChart]) {
-        replace(target, h("div", { class: "empty" }, `历史加载失败：${err.message || "请求失败"}`));
-      }
+      for (const p of [...historyPanels, ...wanPanels]) p.hidden = true;
+      if (wanHistory) wanHistory.hidden = true;
+      historyGrid.hidden = true;
+      errorEl.replaceChildren(pill("crit", `历史加载失败：${err.message || "请求失败"}`, "triangle-alert"));
+      errorEl.hidden = false;
     }
   }
 

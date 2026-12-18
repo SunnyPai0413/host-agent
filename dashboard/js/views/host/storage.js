@@ -1,7 +1,7 @@
 // Host detail · Storage tab: ZFS pools, mounts, physical disks and SMART entry points.
 
 import {
-  adaptStorage, DISK_TYPE_LABEL,
+  adaptStorage, DISK_TYPE_LABEL, smartStatusInfo,
 } from "../../core/adapt.js";
 import { h, keepScroll, replace } from "../../core/dom.js";
 import {
@@ -9,13 +9,14 @@ import {
 } from "../../core/format.js";
 import { pickSeries } from "../../core/history.js";
 import { levelHigh, THRESHOLDS } from "../../core/status.js";
+import { isRenderable } from "../../core/visibility.js";
 import {
-  chip, emptyBlock, missing, panel, pill, progress, tile, tiles,
+  chip, dataTable, panel, pill, progress, tile, tiles,
 } from "../../ui/components.js";
 import { lineChart } from "../../ui/charts.js";
 
 function poolHealthPill(health) {
-  if (!health) return missing({ kind: "not_collected", note: "未提供" });
+  if (!health) return null;
   const hStr = String(health).toUpperCase();
   if (hStr === "ONLINE") return pill("ok", "ONLINE");
   if (["DEGRADED", "FAULTED", "UNAVAIL", "REMOVED"].includes(hStr)) return pill("crit", hStr);
@@ -23,72 +24,80 @@ function poolHealthPill(health) {
 }
 
 function smartHealthNode(disk) {
-  const sm = disk.smart;
-  if (!sm) return missing({ kind: "not_collected", note: "未采集" });
-  if (sm.state === "sleeping") return pill("warn", "休眠未唤醒");
-  if (sm.state === "open_failed") return missing({ kind: "unavailable", note: "设备打开失败" });
-  if (sm.state === "error" || sm.state === "unavailable") return missing({ kind: "unavailable", note: "采集失败" });
-  if (sm.state === "unsupported") return missing({ kind: "unsupported", note: "设备不支持" });
-  if (sm.state !== "active") return missing({ kind: "unavailable", note: "状态未知" });
-  if (sm.passed === true) return pill("ok", "健康");
-  if (sm.passed === false) return pill("crit", "异常");
-  return missing({ kind: "unavailable", note: "健康未知" });
+  const info = smartStatusInfo(disk);
+  if (!info) return null;
+  return pill(info.pillLevel, info.label);
 }
 
 function vdevList(vdevs) {
-  if (!vdevs || !vdevs.length) return null;
-  return h("div", { class: "table-wrap glass-inset" },
-    h("table", { class: "table" },
-      h("thead", null, h("tr", null,
-        h("th", null, "vdev"), h("th", null, "类型"), h("th", null, "状态"),
-        h("th", { class: "r" }, "读错"), h("th", { class: "r" }, "写错"), h("th", { class: "r" }, "校验错"),
-      )),
-      h("tbody", null, ...vdevs.map((v) => h(
-        "tr", { class: v.state && String(v.state).toUpperCase() !== "ONLINE" ? "row-crit" : "" },
-        h("td", { class: "mono" }, v.name),
-        h("td", null, chip(v.type || "disk")),
-        h("td", null, String(v.state || "—").toUpperCase() === "ONLINE" ? pill("ok", v.state) : pill("crit", v.state || "未知")),
-        h("td", { class: "r num" }, isNum(v.readErrors) ? String(v.readErrors) : "—"),
-        h("td", { class: "r num" }, isNum(v.writeErrors) ? String(v.writeErrors) : "—"),
-        h("td", { class: "r num" }, isNum(v.cksumErrors) ? String(v.cksumErrors) : "—"),
-      ))),
-    ));
+  const table = dataTable([
+    { label: "vdev", className: "mono", value: (v) => v.name || null },
+    { label: "类型", value: (v) => (v.type ? chip(v.type) : null) },
+    {
+      label: "状态",
+      value: (v) => {
+        if (!v.state) return null;
+        return String(v.state).toUpperCase() === "ONLINE" ? pill("ok", v.state) : pill("crit", v.state);
+      },
+    },
+    { label: "读错", className: "r num", value: (v) => (isNum(v.readErrors) ? String(v.readErrors) : null) },
+    { label: "写错", className: "r num", value: (v) => (isNum(v.writeErrors) ? String(v.writeErrors) : null) },
+    { label: "校验错", className: "r num", value: (v) => (isNum(v.cksumErrors) ? String(v.cksumErrors) : null) },
+  ], vdevs, { rowClass: (v) => (v.state && String(v.state).toUpperCase() !== "ONLINE" ? "row-crit" : null) });
+  return table ? h("div", { class: "role-sub" }, h("h4", null, "vdev 拓扑"), table) : null;
 }
 
 function raidList(raid) {
   if (!raid || !raid.length) return null;
-  return h("div", { class: "role-list" }, ...raid.map((a) => h("div", { class: `role-list-item ${a.degraded ? "row-crit" : ""}` },
-    h("strong", { class: "mono" }, a.name),
-    chip(a.level || "raid"),
-    a.degraded ? pill("crit", "降级") : pill("ok", a.state || "active"),
-    h("span", { class: "small muted grow" }, (a.devices || []).map((d) => `${d.name}${d.state === "failed" ? "(F)" : ""}`).join(" · ")),
-    a.sync ? h("span", { class: "small num" }, a.sync) : null,
-  )));
+  const items = raid.map((a) => {
+    const children = [h("strong", { class: "mono" }, a.name)];
+    if (a.level) children.push(chip(a.level));
+    if (a.degraded) children.push(pill("crit", "降级"));
+    else if (a.state) children.push(pill("ok", a.state));
+    if (a.devices && a.devices.length) {
+      children.push(h("span", { class: "small muted grow" },
+        a.devices.map((d) => `${d.name}${d.state === "failed" ? "(F)" : ""}`).join(" · ")));
+    }
+    if (a.sync) children.push(h("span", { class: "small num" }, a.sync));
+    return h("div", { class: `role-list-item ${a.degraded ? "row-crit" : ""}` }, ...children);
+  });
+  return h("div", { class: "role-list" }, ...items);
 }
 
 function mirrorList(mirrors) {
-  const entries = Object.entries(mirrors || {});
+  const entries = Object.entries(mirrors || {}).filter(([, m]) => m && (
+    typeof m.running === "boolean" || m.active_state || m.result
+    || isNum(m.progress_pct) || m.speed || isNum(m.transferred_bytes) || isNum(m.last_exit_code)
+  ));
   if (!entries.length) return null;
-  return h("div", { class: "table-wrap glass-inset" },
-    h("table", { class: "table" },
-      h("thead", null, h("tr", null,
-        h("th", null, "镜像"), h("th", null, "状态"), h("th", null, "进度"), h("th", null, "速度"),
-        h("th", null, "已传输"), h("th", null, "退出码"),
-      )),
-      h("tbody", null, ...entries.map(([name, m]) => h(
-        "tr", null,
-        h("td", { class: "mono" }, name),
-        h("td", null, m.running ? pill("info", "同步中") : pill(m.result === "success" ? "ok" : "warn", m.active_state || m.result || "未知")),
-        h("td", { class: "num" }, isNum(m.progress_pct) ? `${m.progress_pct}%` : "—"),
-        h("td", { class: "num" }, m.speed || "—"),
-        h("td", { class: "num" }, isNum(m.transferred_bytes) ? fmtBytes(m.transferred_bytes) : "—"),
-        h("td", { class: "num" }, isNum(m.last_exit_code) ? String(m.last_exit_code) : "—"),
-      ))),
-    ));
+  const table = dataTable([
+    { label: "镜像", className: "mono", value: ([name]) => name },
+    {
+      label: "状态",
+      value: ([, m]) => {
+        if (m.running) return pill("info", "同步中");
+        if (m.result || m.active_state) return pill(m.result === "success" ? "ok" : "warn", m.active_state || m.result);
+        return null;
+      },
+    },
+    { label: "进度", className: "num", value: ([, m]) => (isNum(m.progress_pct) ? `${m.progress_pct}%` : null) },
+    { label: "速度", className: "num", value: ([, m]) => m.speed || null },
+    { label: "已传输", className: "num", value: ([, m]) => (isNum(m.transferred_bytes) ? fmtBytes(m.transferred_bytes) : null) },
+    { label: "退出码", className: "num", value: ([, m]) => (isNum(m.last_exit_code) ? String(m.last_exit_code) : null) },
+  ], entries);
+  return table;
+}
+
+function poolIoText(io) {
+  if (!io) return null;
+  const parts = [];
+  if (isNum(io.read_bps)) parts.push(`↓ ${fmtRate(io.read_bps)}`);
+  if (isNum(io.write_bps)) parts.push(`↑ ${fmtRate(io.write_bps)}`);
+  return parts.length ? parts.join(" · ") : null;
 }
 
 function poolCards(storage) {
-  if (!storage.pools.length) return emptyBlock("未发现 ZFS 存储池（或主机未启用 storage 角色）");
+  if (!storage.pools.length) return null;
   return h("div", { class: "storage-grid" }, ...storage.pools.map((p) => {
     const level = levelHigh(p.usedPct, THRESHOLDS.storage);
     const io = storage.poolIo ? storage.poolIo[p.name] : null;
@@ -96,71 +105,105 @@ function poolCards(storage) {
       h("strong", { class: "disk-name" }, p.name),
       poolHealthPill(p.health),
     );
-    const kv = h("dl", { class: "kv" },
-      h("dt", null, "已用 / 总容量"), h("dd", null, `${fmtBytes(p.allocBytes)} / ${fmtBytes(p.sizeBytes)}`),
-      h("dt", null, "剩余空间"), h("dd", null, fmtBytes(p.freeBytes)),
-      h("dt", null, "Scrub / Resilver"), h("dd", null, p.scrubbing ? pill("warn", "进行中") : (p.scan ? chip("空闲") : missing({ kind: "unavailable", note: "无状态" }))),
-      h("dt", null, "最近 Scan"), h("dd", { class: "small" }, p.scan || "—"),
-      h("dt", null, "池 I/O"), h("dd", { class: "num" }, io ? `↓ ${fmtRate(io.read_bps)} · ↑ ${fmtRate(io.write_bps)}` : missing({ note: false })),
-    );
-    return h("article", { class: "pool-card glass-inset" },
-      head,
-      progress(p.usedPct, level === "warn" || level === "crit" ? level : null),
-      h("div", { class: "small muted" }, `已用 ${fmtPct(p.usedPct)}`),
-      kv,
-      p.vdevs && p.vdevs.length ? h("div", { class: "role-sub" }, h("h4", null, "vdev 拓扑"), vdevList(p.vdevs)) : null,
-    );
+    const kvPairs = [];
+    if (isNum(p.allocBytes) && isNum(p.sizeBytes)) kvPairs.push(["已用 / 总容量", `${fmtBytes(p.allocBytes)} / ${fmtBytes(p.sizeBytes)}`]);
+    else if (isNum(p.allocBytes)) kvPairs.push(["已用容量", fmtBytes(p.allocBytes)]);
+    else if (isNum(p.sizeBytes)) kvPairs.push(["总容量", fmtBytes(p.sizeBytes)]);
+    if (isNum(p.freeBytes)) kvPairs.push(["剩余空间", fmtBytes(p.freeBytes)]);
+    if (p.scrubbing) kvPairs.push(["Scrub / Resilver", pill("warn", "进行中")]);
+    if (p.scan) kvPairs.push(["最近 Scan", h("span", { class: "small" }, p.scan)]);
+    const ioText = poolIoText(io);
+    if (ioText) kvPairs.push(["池 I/O", h("span", { class: "num" }, ioText)]);
+    const dl = h("dl", { class: "kv" });
+    for (const [k, v] of kvPairs) {
+      if (!isRenderable(v)) continue;
+      dl.append(h("dt", null, k), h("dd", null, v));
+    }
+    const meta = kvPairs.length ? dl : null;
+
+    const children = [head];
+    if (isNum(p.usedPct)) {
+      children.push(progress(p.usedPct, level === "warn" || level === "crit" ? level : null));
+      children.push(h("div", { class: "small muted" }, `已用 ${fmtPct(p.usedPct)}`));
+    }
+    if (meta) children.push(meta);
+    const vdevs = vdevList(p.vdevs);
+    if (vdevs) children.push(vdevs);
+    return h("article", { class: "pool-card glass-inset" }, ...children);
   }));
 }
 
 function mountsTable(storage) {
-  if (!storage.mounts.length) return emptyBlock("未发现非 ZFS 挂载点");
-  return h("div", { class: "table-wrap glass-inset" },
-    h("table", { class: "table" },
-      h("thead", null, h("tr", null,
-        h("th", null, "挂载点"), h("th", null, "来源 / 类型"),
-        h("th", { class: "r" }, "已用 / 总量"), h("th", { class: "r" }, "使用率"), h("th", null, "计入全局"),
-      )),
-      h("tbody", null, ...storage.mounts.map((m) => h(
-        "tr", null,
-        h("td", { class: "mono" }, m.mountpoint),
-        h("td", null, h("div", { class: "mono small" }, m.source || "—"), h("div", { class: "small muted" }, m.fstype || "—")),
-        h("td", { class: "r num" }, isNum(m.usedBytes) && isNum(m.totalBytes) ? `${fmtBytes(m.usedBytes)} / ${fmtBytes(m.totalBytes)}` : missing({ note: false })),
-        h("td", { class: "r num" }, isNum(m.usedPct) ? fmtPct(m.usedPct) : missing({ note: false })),
-        h("td", null, m.counted ? chip("是") : chip("否")),
-      ))),
-    ));
+  if (!storage.mounts.length) return null;
+  return dataTable([
+    { label: "挂载点", className: "mono", value: (m) => m.mountpoint },
+    {
+      label: "来源 / 类型",
+      value: (m) => {
+        if (!m.source && !m.fstype) return null;
+        return h("div", null,
+          m.source ? h("div", { class: "mono small" }, m.source) : null,
+          m.fstype ? h("div", { class: "small muted" }, m.fstype) : null,
+        );
+      },
+    },
+    {
+      label: "已用 / 总量",
+      className: "r num",
+      value: (m) => {
+        if (isNum(m.usedBytes) && isNum(m.totalBytes)) return `${fmtBytes(m.usedBytes)} / ${fmtBytes(m.totalBytes)}`;
+        if (isNum(m.usedBytes)) return fmtBytes(m.usedBytes);
+        if (isNum(m.totalBytes)) return fmtBytes(m.totalBytes);
+        return null;
+      },
+    },
+    { label: "使用率", className: "r num", value: (m) => (isNum(m.usedPct) ? fmtPct(m.usedPct) : null) },
+    {
+      label: "计入全局",
+      value: (m) => (typeof m.counted === "boolean" ? chip(m.counted ? "是" : "否") : null),
+    },
+  ], storage.mounts);
+}
+
+function diskLatencyText(disk) {
+  const io = disk.io;
+  if (!io) return null;
+  const parts = [];
+  if (isNum(io.readAwaitMs)) parts.push(`R ${fmtMs(io.readAwaitMs)}`);
+  if (isNum(io.writeAwaitMs)) parts.push(`W ${fmtMs(io.writeAwaitMs)}`);
+  if (parts.length) return parts.join(" / ");
+  if (isNum(io.awaitMs)) return fmtMs(io.awaitMs);
+  return null;
 }
 
 function diskCards(storage, openSmart) {
-  if (!storage.disks.length) return emptyBlock("未发现物理磁盘数据");
+  if (!storage.disks.length) return null;
   return h("div", { class: "storage-grid" }, ...storage.disks.map((disk) => {
     const card = h("article", {
       class: `disk-card glass-inset ${disk.level === "warn" || disk.level === "crit" ? `lv-${disk.level}` : ""}`,
       tabindex: "0",
       role: "button",
-      "aria-label": `打开 ${disk.name} SMART 详情`,
+      "aria-label": `打开 ${disk.name} 磁盘详情`,
     });
-    const metaItem = (k, v) => h("div", null, h("span", { class: "k" }, k), h("span", { class: "v" }, v));
-    const latency = disk.io && (isNum(disk.io.readAwaitMs) || isNum(disk.io.writeAwaitMs))
-      ? `R ${fmtMs(disk.io.readAwaitMs)} / W ${fmtMs(disk.io.writeAwaitMs)}`
-      : (disk.io && isNum(disk.io.awaitMs) ? fmtMs(disk.io.awaitMs) : missing({ note: false }));
+    const metaItem = (k, v) => {
+      if (!isRenderable(v)) return null;
+      return h("div", null, h("span", { class: "k" }, k), h("span", { class: "v" }, v));
+    };
     const items = [
-      metaItem("IO 平均延迟", latency),
-      metaItem("当前温度", disk.smart && isNum(disk.smart.tempC) ? fmtTemp(disk.smart.tempC) : missing({ note: false })),
-    ];
-    if (disk.type !== "hdd") {
-      items.push(metaItem("SSD 剩余寿命", disk.smart && isNum(disk.smart.lifeRemainingPct) ? fmtPct(disk.smart.lifeRemainingPct) : missing({ note: false })));
-    }
-    items.push(metaItem("SMART 健康", smartHealthNode(disk)));
+      metaItem("IO 平均延迟", diskLatencyText(disk)),
+      metaItem("当前温度", disk.smart && isNum(disk.smart.tempC) ? fmtTemp(disk.smart.tempC) : null),
+      metaItem("SSD 剩余寿命", disk.type !== "hdd" && disk.smart && isNum(disk.smart.lifeRemainingPct) ? fmtPct(disk.smart.lifeRemainingPct) : null),
+      metaItem("SMART 健康", smartHealthNode(disk)),
+    ].filter(Boolean);
+    const subtitle = [disk.model || null, isNum(disk.sizeBytes) ? fmtBytes(disk.sizeBytes) : null].filter(isRenderable).join(" · ");
     card.append(
       h("div", { class: "disk-card-head" },
         h("strong", { class: "disk-name" }, disk.name),
-        chip(DISK_TYPE_LABEL[disk.type] || disk.type),
+        disk.type && disk.type !== "unknown" ? chip(DISK_TYPE_LABEL[disk.type] || disk.type) : null,
       ),
-      h("div", { class: "small muted" }, [disk.model || "型号未知", isNum(disk.sizeBytes) ? fmtBytes(disk.sizeBytes) : null].filter(Boolean).join(" · ")),
-      h("div", { class: "disk-meta" }, ...items),
-      h("div", { class: "section-note" }, "点击查看 SMART 详情", h("span", { class: "spacer" }), h("span", { class: "mono small" }, disk.name)),
+      subtitle ? h("div", { class: "small muted" }, subtitle) : null,
+      items.length ? h("div", { class: "disk-meta" }, ...items) : null,
+      h("div", { class: "section-note" }, "查看磁盘详情", h("span", { class: "spacer" }), h("span", { class: "mono small" }, disk.name)),
     );
     const open = () => openSmart(disk.name);
     card.addEventListener("click", open);
@@ -180,48 +223,48 @@ export function mount(container, hostCtx) {
   const capacityChart = h("div", { class: "chart-host" });
   const ioChart = h("div", { class: "chart-host" });
   const latencyChart = h("div", { class: "chart-host" });
-  const historyGrid = h("div", { class: "charts-grid" },
-    panel("存储容量变化趋势", { iconName: "database", className: "chart-panel" }, capacityChart),
-    panel("多盘读写速率对比", { iconName: "hard-drive", className: "chart-panel" }, ioChart),
-    panel("磁盘读 / 写平均延迟趋势", { iconName: "clock", className: "chart-panel span-2" }, latencyChart),
-  );
-  container.replaceChildren(live, historyGrid);
+  const capacityPanel = panel("存储容量变化趋势", { iconName: "database", className: "chart-panel" }, capacityChart);
+  const ioPanel = panel("多盘读写速率对比", { iconName: "hard-drive", className: "chart-panel" }, ioChart);
+  const latencyPanel = panel("磁盘读 / 写平均延迟趋势", { iconName: "clock", className: "chart-panel span-2" }, latencyChart);
+  const chartPanels = [capacityPanel, ioPanel, latencyPanel].filter(Boolean);
+  for (const p of chartPanels) p.hidden = true;
+  const historyGrid = h("div", { class: "charts-grid", hidden: true }, ...chartPanels);
+  const errorEl = h("div", { class: "section-note", hidden: true });
+  container.replaceChildren(live, errorEl, historyGrid);
 
   function renderLive() {
     const storage = adaptStorage(getCur(), getInv());
     const arc = storage.arc;
-    const summary = panel("存储池与文件系统", { iconName: "database" },
-      tiles(
-        tile({
-          label: "ZFS ARC 命中率",
-          value: arc && isNum(arc.hitPct) ? fmtPct(arc.hitPct) : null,
-          miss: { kind: "unavailable", note: "无 ZFS ARC 数据" },
-        }),
-        tile({
-          label: "ZFS ARC 大小 / 上限",
-          value: arc && isNum(arc.bytes)
-            ? `${fmtBytes(arc.bytes)}${isNum(arc.maxBytes) ? ` / ${fmtBytes(arc.maxBytes)}` : ""}`
-            : null,
-          miss: { kind: "unavailable", note: "无 ZFS ARC 数据" },
-        }),
-      ),
-      poolCards(storage),
-      h("div", { class: "role-sub" },
-        h("h4", null, "非 ZFS 挂载点"),
-        mountsTable(storage),
-      ),
-      h("div", { class: "role-sub" },
-        h("h4", null, "RAID / 镜像阵列（md）"),
-        raidList(storage.raid) || emptyBlock("未发现 md RAID / 镜像阵列"),
-      ),
-      h("div", { class: "role-sub" },
-        h("h4", null, "镜像站同步"),
-        mirrorList(storage.mirrors) || emptyBlock("未配置或未发现镜像同步任务"),
-      ),
+    const arcTiles = tiles(
+      tile({
+        label: "ZFS ARC 命中率",
+        value: arc && isNum(arc.hitPct) ? fmtPct(arc.hitPct) : null,
+      }),
+      tile({
+        label: "ZFS ARC 大小 / 上限",
+        value: arc && isNum(arc.bytes)
+          ? `${fmtBytes(arc.bytes)}${isNum(arc.maxBytes) ? ` / ${fmtBytes(arc.maxBytes)}` : ""}`
+          : (arc && isNum(arc.maxBytes) ? fmtBytes(arc.maxBytes) : null),
+      }),
     );
-    const diskPanel = panel("物理磁盘", { iconName: "hard-drive", sub: `${storage.disks.length} 块` },
-      diskCards(storage, openSmartDialog));
-    keepScroll(() => replace(live, summary, diskPanel));
+    const pools = poolCards(storage);
+    const mounts = mountsTable(storage);
+    const raid = raidList(storage.raid);
+    const mirrors = mirrorList(storage.mirrors);
+    const summaryChildren = [];
+    if (arcTiles) summaryChildren.push(arcTiles);
+    if (pools) summaryChildren.push(pools);
+    if (mounts) summaryChildren.push(h("div", { class: "role-sub" }, h("h4", null, "文件系统挂载点"), mounts));
+    if (raid) summaryChildren.push(h("div", { class: "role-sub" }, h("h4", null, "RAID 阵列（md）"), raid));
+    if (mirrors) summaryChildren.push(h("div", { class: "role-sub" }, h("h4", null, "镜像站同步"), mirrors));
+    const summary = summaryChildren.length
+      ? panel("存储池与文件系统", { iconName: "database" }, ...summaryChildren)
+      : null;
+    const disks = diskCards(storage, openSmartDialog);
+    const diskPanel = disks ? panel("物理磁盘", { iconName: "hard-drive", sub: `${storage.disks.length} 块` }, disks) : null;
+    const panels = [summary, diskPanel].filter(Boolean);
+    live.hidden = !panels.length;
+    keepScroll(() => replace(live, ...panels));
   }
 
   async function refreshHistory(force = false) {
@@ -239,15 +282,17 @@ export function mount(container, hostCtx) {
       if (destroyed || myGen !== gen) return;
       const ts = payload.timestamps || [];
       const step = payload.step_sec || null;
+      errorEl.hidden = true;
+      errorEl.replaceChildren();
       const capSeries = [
         ...pickSeries(payload, "zfs.pool_used_pct", "avg").map((s) => ({ ...s, label: `ZFS ${s.labels?.pool || s.label}` })),
         ...pickSeries(payload, "fs.used_pct", "avg").map((s) => ({ ...s, label: `挂载点 ${s.labels?.mount || s.label}` })),
       ];
-      lineChart(capacityChart, {
+      const capOk = capacityPanel && lineChart(capacityChart, {
         unit: "pct", timestamps: ts, stepSec: step,
         series: capSeries,
-        empty: { text: "该时间范围暂无存储容量数据" },
       });
+      if (capacityPanel) capacityPanel.hidden = !capOk;
       const storageNow = adaptStorage(getCur(), getInv());
       const nameById = new Map(storageNow.disks.map((d) => [d.stableId, d.name]).filter(([id]) => id));
       const diskName = (s) => {
@@ -258,25 +303,27 @@ export function mount(container, hostCtx) {
         ...pickSeries(payload, "disk.dev_read_bps", "avg").map((s) => ({ ...s, label: `${diskName(s)} 读` })),
         ...pickSeries(payload, "disk.dev_write_bps", "avg").map((s) => ({ ...s, label: `${diskName(s)} 写` })),
       ];
-      lineChart(ioChart, {
+      const ioOk = ioPanel && lineChart(ioChart, {
         unit: "bytes/s", timestamps: ts, stepSec: step,
         series: ioSeries,
-        empty: { text: "该时间范围暂无磁盘 I/O 数据" },
       });
+      if (ioPanel) ioPanel.hidden = !ioOk;
       const latSeries = [
         ...pickSeries(payload, "disk.dev_read_await_ms", "avg").map((s) => ({ ...s, label: `${diskName(s)} 读延迟` })),
         ...pickSeries(payload, "disk.dev_write_await_ms", "avg").map((s) => ({ ...s, label: `${diskName(s)} 写延迟` })),
       ];
-      lineChart(latencyChart, {
+      const latOk = latencyPanel && lineChart(latencyChart, {
         unit: "ms", timestamps: ts, stepSec: step,
         series: latSeries,
-        empty: { text: "该时间范围暂无磁盘读写延迟数据" },
       });
+      if (latencyPanel) latencyPanel.hidden = !latOk;
+      historyGrid.hidden = chartPanels.every((p) => p.hidden);
     } catch (err) {
       if (destroyed || myGen !== gen) return;
-      for (const target of [capacityChart, ioChart, latencyChart]) {
-        replace(target, h("div", { class: "empty" }, `历史加载失败：${err.message || "请求失败"}`));
-      }
+      for (const p of chartPanels) p.hidden = true;
+      historyGrid.hidden = true;
+      errorEl.replaceChildren(pill("crit", `历史加载失败：${err.message || "请求失败"}`, "triangle-alert"));
+      errorEl.hidden = false;
     }
   }
 
