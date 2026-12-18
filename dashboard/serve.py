@@ -32,6 +32,7 @@ STATIC_ALLOWED_FILES = frozenset({
     "/js/core/router.js",
     "/js/core/status.js",
     "/js/core/store.js",
+    "/js/core/visibility.js",
     "/js/ui/charts.js",
     "/js/ui/components.js",
     "/js/ui/icons.js",
