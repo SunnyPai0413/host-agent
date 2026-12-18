@@ -35,13 +35,21 @@ from host_agent.collectors.network_info import (
     parse_tailscale_status,
     parse_wg_dump,
 )
-from host_agent.collectors.services import collect_deployment_state, collect_listening_sockets
+from host_agent.collectors.services import (
+    ServiceStatusCollector,
+    collect_deployment_state,
+    collect_listening_sockets,
+)
+from host_agent.collectors.disk_identity import is_virtual_disk, is_virtual_disk_identity
 from host_agent.collectors.roles.proxy import parse_mihomo_proxies
 from host_agent.collectors.roles.compute import parse_virsh_dominfo
 from host_agent.collectors.inventory import read_os_release
-from host_agent.collectors.system import compute_disk_metrics
+from host_agent.collectors.disk_identity import DiskTempHistoryFilter
+from host_agent.collectors.system import compute_disk_metrics, read_cpu_temperatures
 from host_agent.config import HostAgentConfig
 from host_agent.storage import MemoryRingBuffer, SqliteHistoryStore
+from types import SimpleNamespace
+from unittest import mock
 
 
 def load_module(name: str, path: Path):
@@ -52,6 +60,51 @@ def load_module(name: str, path: Path):
 
 
 serve_mod = load_module("dashboard_serve", DASHBOARD_SRC / "serve.py")
+
+
+def _write_tx(state_dir: Path, sha: str, doc, *, mtime: float = 1000.0, blocked: bool = False) -> Path:
+    tx = state_dir / "transactions" / sha
+    tx.mkdir(parents=True, exist_ok=True)
+    if blocked:
+        (tx / "blocked").write_text(sha + "\n", encoding="utf-8")
+    if doc is not None:
+        res = tx / "result.json"
+        res.write_text(json.dumps(doc), encoding="utf-8")
+        os.utime(res, (mtime, mtime))
+    return tx
+
+
+def _write_repo(
+    repo: Path,
+    *,
+    branch: str = "main",
+    head_sha=None,
+    fetch_sha=None,
+    success_sha=None,
+    packed: bool = False,
+    detached: bool = False,
+) -> None:
+    git = repo / ".git"
+    (git / "refs/heads").mkdir(parents=True, exist_ok=True)
+    if head_sha:
+        if packed:
+            with (git / "packed-refs").open("a", encoding="utf-8") as fh:
+                fh.write(f"{head_sha} refs/heads/{branch}\n")
+        else:
+            (git / "refs/heads" / branch).write_text(head_sha + "\n", encoding="utf-8")
+    if detached and head_sha:
+        (git / "HEAD").write_text(head_sha + "\n", encoding="utf-8")
+    else:
+        (git / "HEAD").write_text(f"ref: refs/heads/{branch}\n", encoding="utf-8")
+    if fetch_sha:
+        (git / "FETCH_HEAD").write_text(
+            f"{fetch_sha}\t\tbranch '{branch}' of github.com:example/infra\n",
+            encoding="utf-8",
+        )
+    if success_sha:
+        ref_dir = git / "refs/nixos-deploy"
+        ref_dir.mkdir(parents=True, exist_ok=True)
+        (ref_dir / "last-successful").write_text(success_sha + "\n", encoding="utf-8")
 
 
 class MonitorSuiteTest(unittest.TestCase):
@@ -518,6 +571,590 @@ unused devices: <none>
         self.assertEqual(fields["os_name"], "NixOS")
         self.assertEqual(fields["os_version_id"], "27.05")
         self.assertEqual(fields["os_pretty_name"], "NixOS 27.05")
+
+    def test_deployment_target_and_status_matrix(self):
+        sha0, sha1, sha2, sha3, sha4 = ("1" * 40, "2" * 40, "3" * 40, "4" * 40, "5" * 40)
+
+        def make_env(name):
+            root = self.root / name
+            root.mkdir(parents=True, exist_ok=True)
+            state = root / "state"
+            (state / "transactions").mkdir(parents=True, exist_ok=True)
+            store = root / "store"
+            store.mkdir(exist_ok=True)
+            repo = root / "repo"
+            repo.mkdir(exist_ok=True)
+            cur = root / "current"
+            boot = root / "booted"
+            prof = root / "profile"
+            return root, state, store, repo, cur, boot, prof
+
+        def make_cand(store: Path, name: str) -> Path:
+            path = store / name
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+
+        # Successful current commit with 1 / 8 / 19 historical blocked records.
+        root, state, store, repo, cur, boot, prof = make_env("deploy-blocked")
+        cand1 = make_cand(store, "cand1")
+        _write_tx(state, sha1, {
+            "phase": "committed", "target": sha1, "candidate": str(cand1),
+            "mode": "live", "rollbackAttempt": 0,
+        }, mtime=2000)
+        blocked_hashes = [f"{100 + i:040x}" for i in range(19)]
+        for idx, bsha in enumerate(blocked_hashes):
+            _write_tx(state, bsha, None, blocked=True)
+        cur.symlink_to(cand1)
+        boot.symlink_to(cand1)
+        prof.symlink_to(cand1)
+        _write_repo(repo, head_sha=sha1, fetch_sha=sha1, success_sha=sha1)
+        for wanted in (19, 8, 1):
+            dep = collect_deployment_state(state, profile_link=prof, current_system=cur, booted_system=boot, repo_dir=repo)
+            self.assertEqual(dep["status"], "ok")
+            self.assertEqual(dep["status_reason"], "committed")
+            self.assertEqual(dep["blocked_count"], wanted)
+            self.assertEqual(dep["target_commit"], sha1)
+            self.assertFalse(dep["target_blocked"])
+            self.assertEqual(dep["commit"], sha1)
+            self.assertTrue(dep["commit_verified"])
+            if wanted > 1:
+                next_wanted = 8 if wanted == 19 else 1
+                import shutil
+                for bsha in blocked_hashes[next_wanted:wanted]:
+                    shutil.rmtree(state / "transactions" / bsha)
+
+        # Historical rollback followed by a new successful target.
+        cand2 = make_cand(store, "cand2")
+        _write_tx(state, sha2, {"phase": "rolled-back", "target": sha2, "candidate": str(cand2), "mode": "live"}, mtime=2500, blocked=True)
+        cand3 = make_cand(store, "cand3")
+        _write_tx(state, sha3, {
+            "phase": "committed", "target": sha3, "candidate": str(cand3),
+            "previous": str(cand1), "previousDefault": str(cand1), "lastSuccessful": sha1,
+            "mode": "live", "rollbackAttempt": 0,
+        }, mtime=3000)
+        cur.unlink(); cur.symlink_to(cand3)
+        _write_repo(repo, head_sha=sha3, fetch_sha=sha3, success_sha=sha3)
+        dep = collect_deployment_state(state, profile_link=prof, current_system=cur, booted_system=boot, repo_dir=repo)
+        self.assertEqual((dep["status"], dep["status_reason"]), ("ok", "committed"))
+        self.assertEqual(dep["commit"], sha3)
+        self.assertEqual(dep["blocked_count"], 2)
+
+        # Build in progress (pre-created blocked + running deploy service) vs failed build.
+        cand4 = make_cand(store, "cand4")
+        _write_tx(state, sha4, None, blocked=True)
+        _write_repo(repo, head_sha=sha3, fetch_sha=sha4, success_sha=sha3)
+        building = collect_deployment_state(
+            state, profile_link=prof, current_system=cur, booted_system=boot,
+            repo_dir=repo, deployment_service_active=True,
+        )
+        self.assertEqual((building["status"], building["status_reason"]), ("in_progress", "deploying"))
+        self.assertEqual(building["target_commit"], sha4)
+        failed_build = collect_deployment_state(
+            state, profile_link=prof, current_system=cur, booted_system=boot,
+            repo_dir=repo, deployment_service_active=False,
+        )
+        self.assertEqual((failed_build["status"], failed_build["status_reason"]), ("warn", "target_blocked"))
+
+        # Current target rolled back takes precedence over its leftover blocked marker.
+        _write_tx(state, sha4, {"phase": "rolled-back", "target": sha4, "candidate": str(cand4), "mode": "live"}, mtime=3200, blocked=True)
+        rolled = collect_deployment_state(
+            state, profile_link=prof, current_system=cur, booted_system=boot,
+            repo_dir=repo, deployment_service_active=False,
+        )
+        self.assertEqual((rolled["status"], rolled["status_reason"]), ("warn", "rolled_back"))
+
+        # Rollback failed via pending.json.
+        (state / "pending.json").write_text(json.dumps({"phase": "rollback-failed", "target": sha4, "mode": "live"}), encoding="utf-8")
+        rollback_failed = collect_deployment_state(
+            state, profile_link=prof, current_system=cur, booted_system=boot,
+            repo_dir=repo, deployment_service_active=False,
+        )
+        self.assertEqual((rollback_failed["status"], rollback_failed["status_reason"]), ("error", "rollback_failed"))
+        self.assertIsNotNone(rollback_failed["pending_target"])
+
+        # Live and Boot-confirmed pending phases.
+        for phase in (
+            "armed", "persisting", "boot-staging", "boot-armed",
+            "boot-verifying", "boot-persisting", "rolling-back",
+            "boot-rolling-back-pending", "boot-rolling-back",
+        ):
+            (state / "pending.json").write_text(json.dumps({"phase": phase, "target": sha4, "mode": "boot-confirmed"}), encoding="utf-8")
+            dep_phase = collect_deployment_state(
+                state, profile_link=prof, current_system=cur, booted_system=boot,
+                repo_dir=repo, deployment_service_active=False,
+            )
+            self.assertEqual((dep_phase["status"], dep_phase["status_reason"]), ("in_progress", "deploying"), phase)
+
+        # Pending committed cleanup keeps the committed verdict despite leftover blocked marker.
+        _write_tx(state, sha4, {"phase": "committed", "target": sha4, "candidate": str(cand4), "mode": "live"}, mtime=3300, blocked=True)
+        (state / "pending.json").write_text(json.dumps({"phase": "committed", "target": sha4, "candidate": str(cand4), "mode": "live"}), encoding="utf-8")
+        cur.unlink(); cur.symlink_to(cand4)
+        _write_repo(repo, head_sha=sha4, fetch_sha=sha4, success_sha=sha4)
+        pending_committed = collect_deployment_state(
+            state, profile_link=prof, current_system=cur, booted_system=boot,
+            repo_dir=repo, deployment_service_active=True,
+        )
+        self.assertEqual((pending_committed["status"], pending_committed["status_reason"]), ("ok", "committed"))
+        (state / "pending.json").unlink()
+
+        # FETCH_HEAD ahead of local HEAD and success ref must not inherit old target state.
+        root2, state2, store2, repo2, cur2, boot2, prof2 = make_env("deploy-fetch")
+        c_old = make_cand(store2, "old")
+        c_new = make_cand(store2, "new")
+        _write_tx(state2, sha1, {"phase": "committed", "target": sha1, "candidate": str(c_old), "mode": "live"}, mtime=1000)
+        cur2.symlink_to(c_old); boot2.symlink_to(c_old); prof2.symlink_to(c_old)
+        _write_repo(repo2, head_sha=sha1, fetch_sha=sha2, success_sha=sha1)
+        ahead = collect_deployment_state(state2, profile_link=prof2, current_system=cur2, booted_system=boot2, repo_dir=repo2)
+        self.assertEqual(ahead["target_commit"], sha2)
+        self.assertEqual(ahead["commit"], sha1)
+        self.assertEqual((ahead["status"], ahead["status_reason"]), ("unknown", "unknown"))
+        # Packed refs and detached HEAD resolve to valid commits.
+        _write_repo(repo2, head_sha=sha2, fetch_sha=None, success_sha=sha1, packed=True)
+        packed_dep = collect_deployment_state(state2, profile_link=prof2, current_system=cur2, booted_system=boot2, repo_dir=repo2)
+        self.assertEqual(packed_dep["target_commit"], sha2)
+        (repo2 / ".git/FETCH_HEAD").unlink()
+        _write_repo(repo2, head_sha=sha2, success_sha=sha1, detached=True)
+        detached_dep = collect_deployment_state(state2, profile_link=prof2, current_system=cur2, booted_system=boot2, repo_dir=repo2)
+        self.assertEqual(detached_dep["target_commit"], sha2)
+
+        # Multiple commits sharing one closure prefer the committed transaction matching target + success ref.
+        root3, state3, store3, repo3, cur3, boot3, prof3 = make_env("deploy-closure")
+        shared = make_cand(store3, "shared")
+        _write_tx(state3, sha1, {"phase": "committed", "target": sha1, "candidate": str(shared), "mode": "live"}, mtime=1000)
+        _write_tx(state3, sha2, {"phase": "committed", "target": sha2, "candidate": str(shared), "mode": "live"}, mtime=2000)
+        cur3.symlink_to(shared); boot3.symlink_to(shared); prof3.symlink_to(shared)
+        _write_repo(repo3, head_sha=sha2, fetch_sha=sha2, success_sha=sha2)
+        closure = collect_deployment_state(state3, profile_link=prof3, current_system=cur3, booted_system=boot3, repo_dir=repo3)
+        self.assertEqual(closure["status"], "ok")
+        self.assertEqual(closure["commit"], sha2)
+        self.assertEqual(closure["commit_source"], "transaction-committed")
+
+        # Manual switch to historical generation and unknown closure.
+        c_old2 = make_cand(store3, "old")
+        _write_tx(state3, sha1, {"phase": "committed", "target": sha1, "candidate": str(c_old2), "mode": "live"}, mtime=900)
+        cur3.unlink(); cur3.symlink_to(c_old2)
+        historical = collect_deployment_state(state3, profile_link=prof3, current_system=cur3, booted_system=boot3, repo_dir=repo3)
+        self.assertEqual(historical["commit"], sha1)
+        self.assertEqual((historical["status"], historical["status_reason"]), ("unknown", "unknown"))
+        unknown_cand = make_cand(store3, "manual")
+        cur3.unlink(); cur3.symlink_to(unknown_cand)
+        manual = collect_deployment_state(state3, profile_link=prof3, current_system=cur3, booted_system=boot3, repo_dir=repo3)
+        self.assertIsNone(manual["commit"])
+        self.assertEqual((manual["status"], manual["status_reason"]), ("unknown", "unknown"))
+
+        # Corrupted pending/result metadata is unknown, never success.
+        cur3.unlink(); cur3.symlink_to(shared)
+        (state3 / "pending.json").write_text("{broken", encoding="utf-8")
+        corrupt_pending = collect_deployment_state(state3, profile_link=prof3, current_system=cur3, booted_system=boot3, repo_dir=repo3)
+        self.assertEqual((corrupt_pending["status"], corrupt_pending["status_reason"]), ("unknown", "unknown"))
+        (state3 / "pending.json").unlink()
+        (state3 / "transactions" / sha2 / "result.json").write_text("{broken", encoding="utf-8")
+        corrupt_result = collect_deployment_state(state3, profile_link=prof3, current_system=cur3, booted_system=boot3, repo_dir=repo3)
+        self.assertEqual((corrupt_result["status"], corrupt_result["status_reason"]), ("unknown", "unknown"))
+
+        # Missing compared success ref must not be reported as committed success.
+        root5, state5, store5, repo5, cur5, boot5, prof5 = make_env("deploy-missing-ref")
+        c5 = make_cand(store5, "c5")
+        _write_tx(state5, sha1, {"phase": "committed", "target": sha1, "candidate": str(c5), "mode": "live"}, mtime=1000)
+        cur5.symlink_to(c5); boot5.symlink_to(c5); prof5.symlink_to(c5)
+        _write_repo(repo5, head_sha=sha1, fetch_sha=sha1, success_sha=None)
+        missing_ref = collect_deployment_state(state5, profile_link=prof5, current_system=cur5, booted_system=boot5, repo_dir=repo5)
+        self.assertIsNone(missing_ref["git_ref_commit"])
+        self.assertEqual(missing_ref["commit"], sha1)
+        self.assertEqual((missing_ref["status"], missing_ref["status_reason"]), ("unknown", "unknown"))
+        (state5 / "pending.json").write_text(json.dumps({"phase": "committed", "target": sha1, "candidate": str(c5), "mode": "live"}), encoding="utf-8")
+        pending_missing_ref = collect_deployment_state(state5, profile_link=prof5, current_system=cur5, booted_system=boot5, repo_dir=repo5)
+        self.assertIsNone(pending_missing_ref["git_ref_commit"])
+        self.assertEqual((pending_missing_ref["status"], pending_missing_ref["status_reason"]), ("unknown", "unknown"))
+
+        # Summary and services detail share the same deployment verdict.
+        cfg = HostAgentConfig.from_dict({
+            "hostname": "deploy-01", "port": 8449,
+            "tls": {"cert_file": str(self.root / "c.pem"), "key_file": str(self.root / "k.pem")},
+            "access_control": {"allowed_ips": ["10.0.0.1"], "allowed_origins": ["http://127.0.0.1:8765"]},
+            "dcg": {"enable": False},
+            "monitoring": {"enable": True, "storage_dir": str(self.root / "summary-state")},
+        })
+        app = create_app(cfg, start_monitor_background=False)
+        rt = app.state.monitor_runtime
+        self.addCleanup(rt.stop)
+        verdict = {
+            "status": "warn", "status_reason": "target_blocked", "target_commit": sha2,
+            "target_blocked": True, "commit": sha1, "commit_verified": True,
+            "generation": 7, "blocked_count": 19,
+        }
+        rt.ctx.update_current("deployment", verdict)
+        client = TestClient(app, client=("10.0.0.1", 50000))
+        hdr = {"Origin": "http://127.0.0.1:8765"}
+        summary = client.get("/api/v1/summary", headers=hdr).json()
+        self.assertEqual(summary["deployment_status"], "warn")
+        self.assertEqual(summary["deployment_status_reason"], "target_blocked")
+        self.assertEqual(summary["deployment_target_commit"], sha2)
+        self.assertIs(summary["deployment_target_blocked"], True)
+        detail = client.get("/api/v1/services", headers=hdr).json()
+        self.assertEqual(detail["deployment"]["status_reason"], "target_blocked")
+        self.assertEqual(detail["deployment"]["target_commit"], sha2)
+        self.assertIs(detail["deployment"]["target_blocked"], True)
+
+    def test_deployment_event_ignores_historical_blocked_count(self):
+        collector = ServiceStatusCollector()
+        events = []
+
+        class FakeStore:
+            def record_event(self, **kwargs):
+                events.append(kwargs)
+
+        ctx = SimpleNamespace(
+            config=SimpleNamespace(monitoring=SimpleNamespace(
+                integrations={"nixos_deploy": {
+                    "enable": True,
+                    "state_dir": str(self.root / "event-state"),
+                    "repo_dir": str(self.root / "event-repo"),
+                    "profile_link": str(self.root / "event-profile"),
+                }},
+            )),
+            tool=lambda name: None,
+            store=FakeStore(),
+            update_current=lambda section, data: None,
+        )
+        base = {
+            "generation": 7, "status": "ok", "status_reason": "committed",
+            "target_commit": "a" * 40, "target_blocked": False, "blocked_count": 1,
+            "pending_phase": None, "pending_target": None, "latest_phase": "committed",
+            "latest_target": "a" * 40, "commit": "a" * 40, "commit_verified": True,
+        }
+        with mock.patch("host_agent.collectors.services.query_deployment_service_active", return_value=None), \
+             mock.patch("host_agent.collectors.services.collect_deployment_state", side_effect=lambda **kw: dict(base)):
+            collector.collect_deployment(ctx)
+            collector.collect_deployment(ctx)
+            self.assertEqual(events, [])
+            base["blocked_count"] = 19
+            collector.collect_deployment(ctx)
+            self.assertEqual(events, [])
+            base["status"] = "warn"
+            base["status_reason"] = "rolled_back"
+            collector.collect_deployment(ctx)
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["severity"], "warn")
+            self.assertEqual(events[0]["details"]["status_reason"], "rolled_back")
+            base["status"] = "error"
+            base["status_reason"] = "rollback_failed"
+            collector.collect_deployment(ctx)
+            self.assertEqual(events[-1]["severity"], "error")
+
+    def test_virtual_disk_model_rules_smart_and_hwmon_filtering(self):
+        true_cases = [
+            ("VMware Virtual NVMe Disk", None),
+            ("VMware Virtual S", None),
+            ("VMware, VMware Virtual S", None),
+            ("VMware Virtual SATA Hard Drive", None),
+            ("Amazon Elastic Block Store", None),
+            ("Virtual disk", "VMware"),
+            ("Virtual Disk", "Msft"),
+            ("QEMU HARDDISK", None),
+            ("QEMU NVMe Ctrl", None),
+            ("Virtio Block Device", None),
+            ("Msft Virtual Disk", None),
+            ("VBOX HARDDISK", None),
+            ("XENSRC PVDISK", None),
+            ("Virtual HDD 0", None),
+            ("Parallels Virtual Disk", None),
+        ]
+        for model, vendor in true_cases:
+            self.assertTrue(is_virtual_disk(model, vendor), f"{model!r} / {vendor!r}")
+        false_cases = [
+            ("", "0x1af4"),
+            (None, "0x1af4"),
+            ("Virtual Disk", None),
+            ("Disk", None),
+            ("NVMe", None),
+            ("Virtual", None),
+            ("VMware Virtual S", "Samsung"),
+            ("Samsung SSD 860 EVO", "Samsung"),
+            ("WD PC SN740", "WD"),
+        ]
+        for model, vendor in false_cases:
+            self.assertFalse(is_virtual_disk(model, vendor), f"{model!r} / {vendor!r}")
+        self.assertFalse(is_virtual_disk_identity(["VMware Virtual S", "Samsung SSD 860"], "VMware"))
+
+        # VMware NVMe 11759.0 SMART / 11758850 hwmon reproduction.
+        vm_nvme = {
+            "model_name": "VMware Virtual NVMe Disk",
+            "smart_status": {"passed": True},
+            "temperature": {"current": 11759.0},
+            "nvme_smart_health_information_log": {
+                "temperature": 11759,
+                "temperature_sensors": [11759, 0],
+                "percentage_used": 3,
+                "data_units_written": 10,
+                "power_cycles": 2,
+                "power_on_hours": 100,
+                "media_errors": 0,
+            },
+        }
+        parsed_nvme = parse_smartctl_full(json.dumps(vm_nvme), 0)
+        self.assertTrue(parsed_nvme["virtual"])
+        self.assertIsNone(parsed_nvme["temp_c"])
+        self.assertIsNone(parsed_nvme["max_temp_c"])
+        self.assertEqual(parsed_nvme["nvme"]["temperature_sensors"], [])
+        self.assertEqual(parsed_nvme["ssd_life_remaining_pct"], 97.0)
+        self.assertEqual(parsed_nvme["total_written_bytes"], 10 * 512000.0)
+
+        vm_ata = {
+            "model_name": "VMware, VMware Virtual S",
+            "smart_status": {"passed": True},
+            "temperature": {"current": 35},
+            "ata_smart_attributes": {"table": [
+                {"id": 194, "name": "Temperature_Celsius", "value": 65, "worst": 50, "thresh": 0, "raw": {"value": 35, "string": "35 (Min/Max 20/50)"}},
+                {"id": 190, "name": "Airflow_Temperature_Cel", "value": 60, "worst": 50, "thresh": 0, "raw": {"value": 35, "string": "35"}},
+                {"id": 9, "name": "Power_On_Hours", "value": 95, "worst": 95, "thresh": 0, "raw": {"value": 1234, "string": "1234"}},
+                {"id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "worst": 100, "thresh": 10, "raw": {"value": 2, "string": "2"}},
+            ]},
+        }
+        parsed_ata = parse_smartctl_full(json.dumps(vm_ata), 0, vendor="VMware")
+        self.assertTrue(parsed_ata["virtual"])
+        self.assertIsNone(parsed_ata["temp_c"])
+        self.assertIsNone(parsed_ata["max_temp_c"])
+        self.assertIsNone(parsed_ata["ata_attributes"]["194"]["raw"])
+        self.assertIsNone(parsed_ata["ata_attributes"]["194"]["raw_string"])
+        self.assertIsNone(parsed_ata["ata_attributes"]["190"]["raw"])
+        self.assertEqual(parsed_ata["ata_attributes"]["09"]["raw"], 1234)
+        self.assertEqual(parsed_ata["hdd"]["05"], 2.0)
+        self.assertTrue(parsed_ata["passed"])
+
+        # Real passthrough disk and empty-model VirtIO interface keep temperatures.
+        real_data = json.loads(json.dumps(vm_ata))
+        real_data["model_name"] = "Samsung SSD 860 EVO 500GB"
+        real = parse_smartctl_full(json.dumps(real_data), 0, vendor="Samsung")
+        self.assertFalse(real["virtual"])
+        self.assertEqual(real["temp_c"], 35.0)
+        self.assertEqual(real["max_temp_c"], 50.0)
+        self.assertEqual(real["ata_attributes"]["194"]["raw"], 35)
+        empty_model = parse_smartctl_full(json.dumps({
+            "smart_status": {"passed": True},
+            "temperature": {"current": 35},
+        }), 0, vendor="0x1af4")
+        self.assertFalse(empty_model["virtual"])
+        self.assertEqual(empty_model["temp_c"], 35.0)
+
+        # hwmon: virtual disk inputs (including 35C / 0C / 11758850) ignored; real + CPU kept.
+        sys_root = self.root / "hwmon-sys"
+        hm0 = sys_root / "class/hwmon/hwmon0"
+        hm0.mkdir(parents=True)
+        (hm0 / "name").write_text("nvme\n", encoding="utf-8")
+        (hm0 / "temp1_input").write_text("35000\n", encoding="utf-8")
+        (hm0 / "temp2_input").write_text("0\n", encoding="utf-8")
+        (hm0 / "temp3_input").write_text("11758850\n", encoding="utf-8")
+        nvme_dev = sys_root / "devices/pci/nvme/nvme0"
+        nvme_dev.mkdir(parents=True)
+        (nvme_dev / "model").write_text("VMware Virtual NVMe Disk\n", encoding="utf-8")
+        (hm0 / "device").symlink_to(nvme_dev)
+        hm1 = sys_root / "class/hwmon/hwmon1"
+        hm1.mkdir(parents=True)
+        (hm1 / "name").write_text("drivetemp\n", encoding="utf-8")
+        (hm1 / "temp1_input").write_text("36000\n", encoding="utf-8")
+        sda = sys_root / "devices/ata/block/sda"
+        (sda / "device").mkdir(parents=True)
+        (sda / "device/model").write_text("Samsung SSD 860 EVO\n", encoding="utf-8")
+        (sda / "device/vendor").write_text("ATA\n", encoding="utf-8")
+        (hm1 / "device").symlink_to(sda)
+        hm2 = sys_root / "class/hwmon/hwmon2"
+        hm2.mkdir(parents=True)
+        (hm2 / "name").write_text("coretemp\n", encoding="utf-8")
+        (hm2 / "temp1_input").write_text("51000\n", encoding="utf-8")
+        (hm2 / "temp1_label").write_text("Package id 0\n", encoding="utf-8")
+        cpu, sensors = read_cpu_temperatures(sys_root)
+        chips = [s["chip"] for s in sensors]
+        self.assertNotIn("nvme", chips)
+        self.assertIn("drivetemp", chips)
+        self.assertIn("coretemp", chips)
+        self.assertEqual(cpu, 51.0)
+        self.assertEqual(max(s["temp_c"] for s in sensors), 51.0)
+        # Only virtual hwmon present -> no valid temperature -> null.
+        sys_only_vm = self.root / "hwmon-only-vm"
+        hm_vm = sys_only_vm / "class/hwmon/hwmon0"
+        hm_vm.mkdir(parents=True)
+        (hm_vm / "name").write_text("nvme\n", encoding="utf-8")
+        (hm_vm / "temp1_input").write_text("35000\n", encoding="utf-8")
+        vm_dev = sys_only_vm / "devices/nvme/nvme0"
+        vm_dev.mkdir(parents=True)
+        (vm_dev / "model").write_text("VMware Virtual NVMe Disk\n", encoding="utf-8")
+        (hm_vm / "device").symlink_to(vm_dev)
+        self.assertEqual(read_cpu_temperatures(sys_only_vm), (None, []))
+
+    def test_history_disk_temperature_filtering_is_readonly(self):
+        cfg = HostAgentConfig.from_dict({
+            "hostname": "disk-01", "port": 8449,
+            "tls": {"cert_file": str(self.root / "c.pem"), "key_file": str(self.root / "k.pem")},
+            "access_control": {"allowed_ips": ["10.0.0.1"], "allowed_origins": ["http://127.0.0.1:8765"]},
+            "dcg": {"enable": False},
+            "monitoring": {
+                "enable": True,
+                "storage_dir": str(self.root / "disk-history-state"),
+                "metrics": {"disk.temp_c": {"interval_sec": 5, "persist_tier": "1m"}},
+            },
+        })
+        app = create_app(cfg, start_monitor_background=False)
+        rt = app.state.monitor_runtime
+        self.addCleanup(rt.stop)
+        base = 1767225600
+        # Inventory snapshots: sda was a VMware virtual disk, later reused by a real Samsung disk.
+        rt.store.save_inventory_if_changed({
+            "hostname": "disk-01",
+            "disks": [
+                {"name": "sda", "id": "serial:VM1", "model": "VMware Virtual S", "vendor": "VMware", "serial": "VM1"},
+                {"name": "nvme0n1", "id": "wwn:naa.5000c500aabbccdd", "model": "Samsung SSD 970 EVO", "vendor": "Samsung", "serial": "S1", "wwn": "naa.5000c500aabbccdd"},
+            ],
+        }, captured_at=base)
+        rt.store.save_inventory_if_changed({
+            "hostname": "disk-01",
+            "disks": [
+                {"name": "sda", "id": "serial:PH1", "model": "Samsung SSD 860 EVO", "vendor": "Samsung", "serial": "PH1"},
+                {"name": "nvme0n1", "id": "wwn:naa.5000c500aabbccdd", "model": "Samsung SSD 970 EVO", "vendor": "Samsung", "serial": "S1", "wwn": "naa.5000c500aabbccdd"},
+            ],
+        }, captured_at=base + 3600)
+        rt.ctx.update_current("storage", {
+            "ts": base + 7200,
+            "smart": {
+                "sda": {"device": "sda", "stable_id": "serial:PH1", "serial": "PH1", "model": "Samsung SSD 860 EVO", "vendor": "Samsung", "virtual": False},
+                "nvme0n1": {"device": "nvme0n1", "stable_id": "wwn:naa.5000c500aabbccdd", "serial": "S1", "model": "Samsung SSD 970 EVO", "vendor": "Samsung", "virtual": False},
+            },
+        })
+        # Virtual stable ID and legacy device label series plus real disk + other metric.
+        rt.aggregator.record("disk.temp_c", {"disk": "serial:VM1"}, base + 10, 35.0, persist_tier="1m", interval_sec=5)
+        rt.aggregator.record("disk.temp_c", {"dev": "sda"}, base + 10, 35.0, persist_tier="1m", interval_sec=5)
+        rt.aggregator.record("disk.temp_c", {"disk": "serial:PH1"}, base + 10, 40.0, persist_tier="1m", interval_sec=5)
+        rt.aggregator.record("disk.temp_c", {"disk": "serial:VM1"}, base + 3610, 36.0, persist_tier="1m", interval_sec=5)
+        rt.aggregator.record("disk.temp_c", {"dev": "sda"}, base + 3610, 41.0, persist_tier="1m", interval_sec=5)
+        rt.aggregator.record("disk.temp_c", {"disk": "serial:PH1"}, base + 3610, 41.0, persist_tier="1m", interval_sec=5)
+        rt.aggregator.record("disk.temp_c", {"disk": "unknown-legacy"}, base + 10, 30.0, persist_tier="1m", interval_sec=5)
+        rt.aggregator.record("cpu.total_pct", None, base + 10, 11.0, persist_tier="1m", interval_sec=5)
+        rt.aggregator.record("cpu.total_pct", None, base + 3610, 12.0, persist_tier="1m", interval_sec=5)
+        # Raw ring points for the 30m window.
+        now = int(time.time())
+        for ts in (now - 120, now - 110):
+            rt.ring.append("disk.temp_c", {"disk": "serial:VM1"}, ts, 35.0, interval_sec=5)
+            rt.ring.append("disk.temp_c", {"disk": "serial:PH1"}, ts, 40.0, interval_sec=5)
+            rt.ring.append("cpu.total_pct", None, ts, 20.0, interval_sec=5)
+        rt.aggregator.flush_completed(base + 7200, force_all=True)
+
+        def db_dump():
+            conn = sqlite3.connect(str(rt.store.db_path))
+            try:
+                tables = ["metric_series", "samples_1m", "samples_5m", "samples_1h", "samples_1d", "inventory_snapshots", "events"]
+                return {t: conn.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in tables}
+            finally:
+                conn.close()
+
+        before = db_dump()
+        client = TestClient(app, client=("10.0.0.1", 50000))
+        hdr = {"Origin": "http://127.0.0.1:8765"}
+
+        # /api/v1/series filters virtual ring and persisted series.
+        series_resp = client.get("/api/v1/series", headers=hdr).json()
+        persisted_labels = [s["labels"] for s in series_resp["persisted"] if s["metric"] == "disk.temp_c"]
+        ring_labels = [s["labels"] for s in series_resp["ring"] if s["metric"] == "disk.temp_c"]
+        self.assertNotIn({"disk": "serial:VM1"}, persisted_labels)
+        self.assertIn({"disk": "serial:PH1"}, persisted_labels)
+        self.assertIn({"disk": "unknown-legacy"}, persisted_labels)
+        self.assertNotIn({"disk": "serial:VM1"}, ring_labels)
+        self.assertIn({"disk": "serial:PH1"}, ring_labels)
+
+        # Raw query: virtual series gone, real + cpu aligned.
+        raw = client.get(
+            f"/api/v1/metrics?metrics=disk.temp_c,cpu.total_pct&start={now - 300}&end={now}&resolution=raw",
+            headers=hdr,
+        ).json()
+        raw_keys = list(raw["series"].keys())
+        self.assertFalse(any("serial:VM1" in k for k in raw_keys))
+        self.assertTrue(any("serial:PH1" in k for k in raw_keys))
+        self.assertIn("cpu.total_pct", raw["series"])
+        self.assertEqual(len(raw["timestamps"]), 2)
+        self.assertEqual(raw["series"]["cpu.total_pct"]["val"], [20.0, 20.0])
+
+        # Persisted 1m query: stable virtual gone, exact-label query gone, real + cpu aligned.
+        persisted = client.get(
+            f"/api/v1/metrics?metrics=disk.temp_c,cpu.total_pct&start={base}&end={base + 7200}&resolution=1m&aggs=avg,max",
+            headers=hdr,
+        ).json()
+        keys = list(persisted["series"].keys())
+        self.assertFalse(any("serial:VM1" in k for k in keys))
+        self.assertTrue(any("serial:PH1" in k for k in keys))
+        self.assertTrue(any("unknown-legacy" in k for k in keys))
+        self.assertIn("cpu.total_pct", persisted["series"])
+        # Reused device name: first bucket virtual filtered, second physical kept.
+        sda_key = next(k for k in keys if '"dev":"sda"' in k)
+        sda_avg = persisted["series"][sda_key]["avg"]
+        self.assertIsNone(sda_avg[0])
+        self.assertEqual(sda_avg[1], 41.0)
+        # Timestamp alignment preserved by other metrics.
+        self.assertEqual(len(persisted["timestamps"]), 2)
+        self.assertEqual(persisted["series"]["cpu.total_pct"]["avg"], [11.0, 12.0])
+        exact = client.get(
+            f"/api/v1/metrics?metrics=disk.temp_c%7C%7B%22disk%22%3A%22serial%3AVM1%22%7D&start={base}&end={base + 7200}&resolution=1m",
+            headers=hdr,
+        ).json()
+        self.assertEqual(exact["series"], {})
+        # auto resolution (span 7200 -> 1m) and coarser tiers keep filtering.
+        for res in ("auto", "5m", "1h", "1d"):
+            resp = client.get(
+                f"/api/v1/metrics?metrics=disk.temp_c&start={base}&end={base + 7200}&resolution={res}",
+                headers=hdr,
+            ).json()
+            self.assertFalse(any("serial:VM1" in k for k in resp["series"].keys()), res)
+
+        after = db_dump()
+        self.assertEqual(before, after)
+
+
+    def test_history_filter_only_loads_inventory_for_disk_temp_queries(self):
+        cfg = HostAgentConfig.from_dict({
+            "hostname": "perf-01", "port": 8449,
+            "tls": {"cert_file": str(self.root / "c.pem"), "key_file": str(self.root / "k.pem")},
+            "access_control": {"allowed_ips": ["10.0.0.1"], "allowed_origins": ["http://127.0.0.1:8765"]},
+            "dcg": {"enable": False},
+            "monitoring": {
+                "enable": True,
+                "storage_dir": str(self.root / "perf-history-state"),
+                "metrics": {"cpu.total_pct": {"interval_sec": 5, "persist_tier": "1m"}},
+            },
+        })
+        app = create_app(cfg, start_monitor_background=False)
+        rt = app.state.monitor_runtime
+        self.addCleanup(rt.stop)
+        now = int(time.time())
+        rt.ring.append("cpu.total_pct", None, now - 10, 50.0, interval_sec=5)
+        rt.aggregator.record("cpu.total_pct", None, now - 10, 50.0, persist_tier="1m", interval_sec=5)
+        rt.aggregator.flush_completed(now + 60, force_all=True)
+        client = TestClient(app, client=("10.0.0.1", 50000))
+        hdr = {"Origin": "http://127.0.0.1:8765"}
+
+        with mock.patch.object(
+            rt.store,
+            "list_inventory_snapshots",
+            wraps=rt.store.list_inventory_snapshots,
+        ) as snapshots:
+            raw = client.get(
+                f"/api/v1/metrics?metrics=cpu.total_pct&start={now - 300}&end={now}&resolution=raw",
+                headers=hdr,
+            )
+            self.assertEqual(raw.status_code, 200)
+            persisted = client.get(
+                f"/api/v1/metrics?metrics=cpu.total_pct&start={now - 300}&end={now}&resolution=1m",
+                headers=hdr,
+            )
+            self.assertEqual(persisted.status_code, 200)
+            listed = client.get("/api/v1/series", headers=hdr)
+            self.assertEqual(listed.status_code, 200)
+            self.assertEqual(snapshots.call_count, 0)
+
+            rt.ring.append("disk.temp_c", {"disk": "serial:V"}, now - 5, 35.0, interval_sec=5)
+            disk_resp = client.get(
+                f"/api/v1/metrics?metrics=disk.temp_c&start={now - 300}&end={now}&resolution=raw",
+                headers=hdr,
+            )
+            self.assertEqual(disk_resp.status_code, 200)
+            self.assertEqual(snapshots.call_count, 1)
 
     def test_clean_api_and_dashboard_allowlist(self):
         cfg = HostAgentConfig.from_dict({

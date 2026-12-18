@@ -14,6 +14,7 @@ import {
   chip, emptyBlock, icon, missing, pill, roleChip, toast as defaultToast,
 } from "../../ui/components.js";
 import { HOST_TABS } from "../../core/router.js";
+import { deploymentStatusInfo } from "../../core/status.js";
 import * as overviewTab from "./overview.js";
 import * as computeTab from "./compute.js";
 import * as storageTab from "./storage.js";
@@ -191,7 +192,9 @@ export function mountHostDetail(root, ctx) {
 
     const deployParts = [];
     if (info.deployGeneration !== null) deployParts.push(`generation ${fmtInt(info.deployGeneration)}`);
-    if (info.deployStatus) deployParts.push(info.deployStatus);
+    if (info.deployStatus || info.deployStatusReason) {
+      deployParts.push(deploymentStatusInfo({ status: info.deployStatus, status_reason: info.deployStatusReason }).label);
+    }
     if (info.deployCommit) deployParts.push(fmtShortHash(info.deployCommit, 12));
     const deployNode = deployParts.length ? h("span", { title: info.deployCommit || "" }, deployParts.join(" · ")) : null;
 

@@ -2,11 +2,13 @@
 // views consume the shapes returned below. Missing data is always `null` (never 0 / "").
 
 import { isNum, toMs } from "./format.js";
-import { evaluateHost, levelHigh, levelLow, THRESHOLDS } from "./status.js";
+import { deploymentStatusInfo, evaluateHost, levelHigh, levelLow, THRESHOLDS } from "./status.js";
 
 const num = (v) => (isNum(v) ? v : null);
 const arr = (v) => (Array.isArray(v) ? v : []);
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+const boolOrNull = (v) => (typeof v === "boolean" ? v : null);
+const strOrNull = (v) => (typeof v === "string" && v ? v : null);
 
 // Maximum age (seconds) before a /current section counts as stale. Sections not listed never go stale.
 export const SECTION_MAX_AGE_SEC = {
@@ -89,8 +91,11 @@ export function adaptHostModel(node, latest, lastGood, inv) {
     servicesOk: s ? num(s.services_ok) : null,
     servicesFailed: s ? num(s.services_failed) : null,
     deployStatus: s ? s.deployment_status || null : null,
+    deployStatusReason: s ? strOrNull(s.deployment_status_reason) : null,
     deployGeneration: s ? num(s.deployment_generation) : null,
     deployCommit: s && typeof s.deployment_commit === "string" ? s.deployment_commit : null,
+    deployTargetCommit: s ? strOrNull(s.deployment_target_commit) : null,
+    deployTargetBlocked: s ? boolOrNull(s.deployment_target_blocked) : null,
     dcgEnabled: Boolean((s && s.dcg_enabled === true) || node.dcgEnabled === true),
     dcgPending: s ? num(s.dcg_pending_count) : null,
     dcgActive: s ? num(s.dcg_active_count) : null,
@@ -153,7 +158,10 @@ export function adaptInfo(model, cur, inv) {
     uptimeSec: model.uptimeSec,
     deployGeneration: num(dep.generation) ?? model.deployGeneration,
     deployStatus: dep.status || model.deployStatus,
+    deployStatusReason: strOrNull(dep.status_reason) || model.deployStatusReason || null,
     deployCommit: dep.commit || model.deployCommit || null,
+    deployTargetCommit: strOrNull(dep.target_commit) || model.deployTargetCommit || null,
+    deployTargetBlocked: typeof dep.target_blocked === "boolean" ? dep.target_blocked : model.deployTargetBlocked,
     collectedAt: model.collectedAt,
   };
 }
@@ -534,25 +542,36 @@ export function adaptServices(svc, cur) {
     failedUnits: arr(sd.failed_units),
     timers: arr(sd.timers),
     listeningSockets,
-    deployment: hasDeployment ? {
-      generation: num(dep.generation), status: dep.status || null,
-      pendingPhase: dep.pending_phase || null, pendingTarget: dep.pending_target || null,
-      latestPhase: dep.latest_phase || null, latestTarget: dep.latest_target || null,
-      blockedCount: num(dep.blocked_count), rebootPending: Boolean(dep.reboot_pending),
-      currentSystem: dep.current_system || null,
-      commit: dep.commit || null,
-      commitSource: dep.commit_source || null,
-      commitVerified: Boolean(dep.commit_verified),
-      gitRefCommit: dep.git_ref_commit || null,
-      lastSuccessfulCommit: dep.last_successful_commit || null,
-      lastGoodCommit: dep.last_good_commit || null,
-      syncPhase: dep.sync_phase || null,
-      syncMode: dep.sync_mode || null,
-      rollbackAttempt: num(dep.rollback_attempt),
-      lastGood: dep.last_good || null,
-      resultUpdatedAt: num(dep.result_updated_at),
-      defaultSystem: dep.default_system || null,
-    } : null,
+    deployment: hasDeployment ? (() => {
+      const statusInfo = deploymentStatusInfo(dep);
+      return {
+        generation: num(dep.generation), status: dep.status || null,
+        statusReason: strOrNull(dep.status_reason),
+        statusKey: statusInfo.key,
+        statusLabel: statusInfo.label,
+        statusLevel: statusInfo.level,
+        statusPillLevel: statusInfo.pillLevel,
+        statusIcon: statusInfo.icon,
+        pendingPhase: dep.pending_phase || null, pendingTarget: dep.pending_target || null,
+        latestPhase: dep.latest_phase || null, latestTarget: dep.latest_target || null,
+        blockedCount: num(dep.blocked_count), rebootPending: Boolean(dep.reboot_pending),
+        currentSystem: dep.current_system || null,
+        commit: dep.commit || null,
+        commitSource: dep.commit_source || null,
+        commitVerified: Boolean(dep.commit_verified),
+        targetCommit: strOrNull(dep.target_commit),
+        targetBlocked: boolOrNull(dep.target_blocked),
+        gitRefCommit: dep.git_ref_commit || null,
+        lastSuccessfulCommit: dep.last_successful_commit || null,
+        lastGoodCommit: dep.last_good_commit || null,
+        syncPhase: dep.sync_phase || null,
+        syncMode: dep.sync_mode || null,
+        rollbackAttempt: num(dep.rollback_attempt),
+        lastGood: dep.last_good || null,
+        resultUpdatedAt: num(dep.result_updated_at),
+        defaultSystem: dep.default_system || null,
+      };
+    })() : null,
     certs: arr(acme.certs),
   };
 }

@@ -15,6 +15,42 @@ export const THRESHOLDS = {
 
 export const LEVEL_RANK = { pending: 0, ok: 1, info: 1, warn: 2, crit: 3 };
 
+// Shared deployment status text + severity mapping for overview, host detail and services panel.
+export const DEPLOYMENT_STATUS_META = {
+  rollback_failed: { key: "rollback_failed", status: "error", level: "crit", label: "回滚失败", pillLevel: "crit", icon: "triangle-alert" },
+  deploying: { key: "deploying", status: "in_progress", level: "info", label: "部署中", pillLevel: "info", icon: "refresh-cw" },
+  rolled_back: { key: "rolled_back", status: "warn", level: "warn", label: "已回滚", pillLevel: "warn", icon: "triangle-alert" },
+  target_blocked: { key: "target_blocked", status: "warn", level: "warn", label: "当前目标被阻止", pillLevel: "warn", icon: "triangle-alert" },
+  committed: { key: "committed", status: "ok", level: "ok", label: "部署成功", pillLevel: "ok", icon: "circle-check" },
+  unknown: { key: "unknown", status: "unknown", level: "neutral", label: "状态未知", pillLevel: "", icon: null },
+};
+
+const LEGACY_DEPLOYMENT_META = {
+  ok: { key: "legacy_ok", status: "ok", level: "ok", label: "部署成功", pillLevel: "ok", icon: "circle-check" },
+  in_progress: DEPLOYMENT_STATUS_META.deploying,
+  warn: { key: "legacy_warn", status: "warn", level: "warn", label: "部署需关注", pillLevel: "warn", icon: "triangle-alert" },
+  error: { key: "legacy_error", status: "error", level: "crit", label: "部署异常", pillLevel: "crit", icon: "triangle-alert" },
+  idle: { key: "legacy_idle", status: "idle", level: "neutral", label: "空闲", pillLevel: "", icon: null },
+};
+
+/** Resolve a deployment object (or status + reason) to the shared label/severity descriptor. */
+export function deploymentStatusInfo(input, reasonMaybe = null) {
+  let status = null;
+  let reason = null;
+  if (input && typeof input === "object") {
+    status = typeof input.status === "string" ? input.status : null;
+    reason = typeof input.status_reason === "string"
+      ? input.status_reason
+      : (typeof input.statusReason === "string" ? input.statusReason : null);
+  } else {
+    status = typeof input === "string" ? input : null;
+    reason = typeof reasonMaybe === "string" ? reasonMaybe : null;
+  }
+  if (reason && DEPLOYMENT_STATUS_META[reason]) return DEPLOYMENT_STATUS_META[reason];
+  if (status && LEGACY_DEPLOYMENT_META[status]) return LEGACY_DEPLOYMENT_META[status];
+  return DEPLOYMENT_STATUS_META.unknown;
+}
+
 export function levelHigh(value, [warn, crit]) {
   if (!isNum(value)) return null;
   if (value >= crit) return "crit";
@@ -49,8 +85,10 @@ export function evaluateHost(m) {
   if (isNum(m.servicesFailed) && m.servicesFailed > 0) {
     issues.push({ level: "crit", key: "services", text: `${m.servicesFailed} 个服务异常`, tab: "services" });
   }
-  if (m.deployStatus === "error") issues.push({ level: "crit", key: "deploy", text: "部署状态异常", tab: "services" });
-  else if (m.deployStatus === "warn") issues.push({ level: "warn", key: "deploy", text: "部署需关注（已回滚或被阻止）", tab: "services" });
+  const deployInfo = deploymentStatusInfo({ status: m.deployStatus, status_reason: m.deployStatusReason });
+  if (deployInfo.level === "crit" || deployInfo.level === "warn") {
+    issues.push({ level: deployInfo.level, key: "deploy", text: deployInfo.label, tab: "services" });
+  }
 
   const add = (key, value, thr, label, tab, fmt) => {
     const lvl = levelHigh(value, thr);

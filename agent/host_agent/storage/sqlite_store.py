@@ -403,6 +403,35 @@ class SqliteHistoryStore:
         finally:
             conn.close()
 
+    def list_inventory_snapshots(self) -> List[Dict[str, Any]]:
+        """Read all inventory snapshots (read-only) for historical disk attribution."""
+        conn = self._open_reader()
+        try:
+            rows = conn.execute(
+                """
+                SELECT snapshot_id, captured_at, content_hash, payload_json
+                FROM inventory_snapshots
+                ORDER BY captured_at ASC, snapshot_id ASC
+                """
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                try:
+                    payload = json.loads(r["payload_json"])
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                out.append({
+                    "snapshot_id": int(r["snapshot_id"]),
+                    "captured_at": int(r["captured_at"]),
+                    "content_hash": r["content_hash"],
+                    "inventory": payload,
+                })
+            return out
+        finally:
+            conn.close()
+
     def list_inventory_history(self, limit: int = 20) -> List[Dict[str, Any]]:
         conn = self._open_reader()
         try:

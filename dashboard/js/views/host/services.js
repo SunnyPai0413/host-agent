@@ -6,21 +6,16 @@ import {
   fmtBytes, fmtDateTime, fmtInt, fmtNum, fmtShortHash, isNum,
 } from "../../core/format.js";
 import { pickSeries, rangeOf, stepOf } from "../../core/history.js";
+import { deploymentStatusInfo } from "../../core/status.js";
 import {
   chip, emptyBlock, missing, panel, pill, tile, tiles,
 } from "../../ui/components.js";
 import { bucketCells, timelineChart } from "../../ui/charts.js";
 import { mountHostDcgPanel } from "../dcg.js";
 
-function statusPill(depStatus) {
-  switch (depStatus) {
-    case "ok": return pill("ok", "正常");
-    case "warn": return pill("warn", "需关注");
-    case "error": return pill("crit", "异常");
-    case "in_progress": return pill("info", "进行中");
-    case "idle": return pill("", "空闲");
-    default: return depStatus ? pill("", depStatus) : missing({ note: false });
-  }
+function statusPill(dep) {
+  const info = deploymentStatusInfo(dep);
+  return pill(info.pillLevel, info.label, info.icon || undefined);
 }
 
 function resourceCell(u) {
@@ -66,8 +61,14 @@ function deploymentPanel(data, cur) {
   const dep = data.deployment;
   const children = [];
   if (dep) {
+    const successRefCommit = dep.gitRefCommit || dep.lastSuccessfulCommit || null;
     children.push(tiles(
-      tile({ label: "部署状态", value: statusPill(dep.status), miss: { kind: "unavailable", note: "未上报" } }),
+      tile({
+        label: "部署状态",
+        value: statusPill(dep),
+        sub: dep.statusReason ? `原因：${dep.statusReason}` : null,
+        miss: { kind: "unavailable", note: "未上报" },
+      }),
       tile({ label: "当前 generation", value: isNum(dep.generation) ? fmtInt(dep.generation) : null, miss: { kind: "unavailable", note: "未提供" } }),
       tile({
         label: "当前运行 Commit（已核对）",
@@ -80,9 +81,26 @@ function deploymentPanel(data, cur) {
         miss: { kind: "unavailable", note: "当前运行系统未匹配到 GitOps 部署记录" },
       }),
       tile({
-        label: "最近成功部署 Commit",
-        value: dep.lastSuccessfulCommit ? h("span", { class: "mono", title: dep.lastSuccessfulCommit }, fmtShortHash(dep.lastSuccessfulCommit, 12)) : null,
-        miss: { kind: "unavailable", note: "尚无成功部署记录" },
+        label: "目标 Commit",
+        value: dep.targetCommit ? h("span", { class: "mono", title: dep.targetCommit }, fmtShortHash(dep.targetCommit, 12)) : null,
+        miss: { kind: "unavailable", note: "无可靠部署目标" },
+      }),
+      tile({
+        label: "成功引用 Commit",
+        value: successRefCommit ? h("span", { class: "mono", title: successRefCommit }, fmtShortHash(successRefCommit, 12)) : null,
+        sub: dep.lastSuccessfulCommit && dep.gitRefCommit && dep.lastSuccessfulCommit !== dep.gitRefCommit
+          ? `最近成功部署：${fmtShortHash(dep.lastSuccessfulCommit, 12)}`
+          : null,
+        miss: { kind: "unavailable", note: "尚无成功引用记录" },
+      }),
+      tile({
+        label: "目标阻止状态",
+        value: dep.targetBlocked === true
+          ? pill("warn", "已阻止")
+          : dep.targetBlocked === false
+            ? pill("ok", "未阻止")
+            : null,
+        miss: { kind: "unavailable", note: "无法判断或旧版 Agent 未提供" },
       }),
       tile({
         label: "上一历史成功 Commit",
@@ -115,9 +133,8 @@ function deploymentPanel(data, cur) {
         miss: { kind: "unavailable", note: "无待处理事务" },
       }),
       tile({
-        label: "被阻止事务数",
+        label: "历史 blocked 记录数",
         value: isNum(dep.blockedCount) ? fmtInt(dep.blockedCount) : null,
-        level: isNum(dep.blockedCount) && dep.blockedCount > 0 ? "warn" : null,
         miss: { kind: "unavailable", note: "未提供" },
       }),
       tile({

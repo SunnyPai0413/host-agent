@@ -8,6 +8,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from .base import CollectorContext, read_text_safe, run_readonly_cmd
+from .disk_identity import is_virtual_disk_identity
 
 # 复用 host-info.sh 的 DMI 占位符过滤清单，避免把固件占位词当作真实硬件型号。
 DMI_PLACEHOLDERS = frozenset({
@@ -264,6 +265,7 @@ def collect_disks_inventory(ctx: CollectorContext, sys_root: Path = Path("/sys")
             "rotational": rotational == "1" if rotational in ("0", "1") else None,
             "firmware": firmware,
             "partitions": partitions,
+            "virtual": is_virtual_disk_identity([model], vendor),
         })
     return disks
 

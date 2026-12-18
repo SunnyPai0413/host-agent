@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..aggregation.specs import get_metric_spec
+from ..collectors.disk_identity import build_disk_temp_filter
 
 router = APIRouter(prefix="/api/v1", tags=["monitor"])
 
@@ -50,10 +51,29 @@ def get_current(request: Request) -> Dict[str, Any]:
 @router.get("/series")
 def list_series(request: Request) -> Dict[str, Any]:
     rt = _get_runtime(request)
+    persisted_all = rt.store.list_all_series()
+    ring_all = rt.ring.list_series()
+    if any(
+        s.get("metric") == "disk.temp_c"
+        for s in [*persisted_all, *ring_all]
+        if isinstance(s, dict)
+    ):
+        flt = build_disk_temp_filter(rt)
+        persisted = [
+            s for s in persisted_all
+            if not flt.series_is_virtual(s.get("metric"), s.get("labels") or {})
+        ]
+        ring = [
+            s for s in ring_all
+            if not flt.series_is_virtual(s.get("metric"), s.get("labels") or {})
+        ]
+    else:
+        persisted = persisted_all
+        ring = ring_all
     return {
         "hostname": rt.config.hostname,
-        "persisted": rt.store.list_all_series(),
-        "ring": rt.ring.list_series(),
+        "persisted": persisted,
+        "ring": ring,
         "configured_metrics": rt.mcfg.metrics,
     }
 
@@ -89,6 +109,11 @@ def query_metrics(
 
     if eff_res == "raw":
         matched = rt.ring.query_matching(metric_list, start_ts, end_ts)
+        if any(
+            key == "disk.temp_c" or key.startswith("disk.temp_c|")
+            for key in matched
+        ):
+            matched = build_disk_temp_filter(rt).filter_raw_matched(matched)
         all_ts = sorted({t for pts in matched.values() for t, _ in pts})
         series_out: Dict[str, Any] = {}
         for key, pts in matched.items():
@@ -116,6 +141,12 @@ def query_metrics(
         resolution=eff_res,
         aggs=agg_list,
     )
+    result_series = result.get("series") if isinstance(result, dict) else None
+    if isinstance(result_series, dict) and any(
+        isinstance(entry, dict) and entry.get("metric") == "disk.temp_c"
+        for entry in result_series.values()
+    ):
+        result = build_disk_temp_filter(rt).filter_columnar_result(result)
     return {
         "hostname": rt.config.hostname,
         **result,

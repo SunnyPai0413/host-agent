@@ -2,10 +2,11 @@
 
 import os
 from pathlib import Path
+import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .base import CollectorContext, TickSnapshot, read_text_safe
-from .disk_identity import stable_disk_id
+from .disk_identity import is_virtual_disk_identity, stable_disk_id
 
 VIRTUAL_FS_TYPES = frozenset({
     "proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "cgroup", "cgroup2",
@@ -96,6 +97,79 @@ def compute_disk_metrics(
     }
 
 
+def _nonempty_text(path: Path) -> Optional[str]:
+    raw = read_text_safe(path)
+    if raw is None:
+        return None
+    value = " ".join(raw.replace("\x00", " ").splitlines()).strip()
+    return value or None
+
+
+def _hwmon_related_dirs(hm: Path, sys_root: Path) -> List[Path]:
+    """Resolve a hwmon class entry to candidate real sysfs device directories."""
+    candidates: List[Path] = []
+
+    def add(path: Optional[Path]) -> None:
+        if path is None:
+            return
+        try:
+            if path not in candidates:
+                candidates.append(path)
+        except TypeError:
+            pass
+
+    resolved: Optional[Path] = None
+    device_link = hm / "device"
+    try:
+        if device_link.exists() or device_link.is_symlink():
+            resolved = device_link.resolve()
+    except OSError:
+        resolved = None
+    if resolved is not None:
+        add(resolved)
+        # SCSI/ATA devices often expose model/vendor directly in the device dir
+        # or one level up (the SCSI target device).
+        add(resolved / "device")
+        try:
+            add(resolved.parent)
+        except (IndexError, ValueError):
+            pass
+        parts = resolved.parts
+        for idx, part in enumerate(parts):
+            if part == "block" and idx + 1 < len(parts):
+                dev_name = parts[idx + 1]
+                add(sys_root / "block" / dev_name)
+                add(sys_root / "class/block" / dev_name)
+            nvme_ns = re.fullmatch(r"(nvme\d+)n\d+", part)
+            if nvme_ns:
+                add(sys_root / "class/nvme" / nvme_ns.group(1))
+                add(sys_root / "block" / part)
+            elif re.fullmatch(r"nvme\d+", part):
+                add(sys_root / "class/nvme" / part)
+            elif re.fullmatch(r"(?:sd[a-z]+|vd[a-z]+|hd[a-z]+)", part):
+                add(sys_root / "block" / part)
+                add(sys_root / "class/block" / part)
+    # Some test/older layouts place device/model directly under hwmon/device.
+    if device_link.is_dir():
+        add(device_link)
+    return candidates
+
+
+def _hwmon_disk_model(hm: Path, sys_root: Path) -> Tuple[Optional[str], Optional[str]]:
+    model: Optional[str] = None
+    vendor: Optional[str] = None
+    for base in _hwmon_related_dirs(hm, sys_root):
+        for model_path in (base / "model", base / "device/model"):
+            if model is None:
+                model = _nonempty_text(model_path)
+        for vendor_path in (base / "vendor", base / "device/vendor"):
+            if vendor is None:
+                vendor = _nonempty_text(vendor_path)
+        if model is not None and vendor is not None:
+            break
+    return model, vendor
+
+
 def read_cpu_temperatures(sys_root: Path = Path("/sys")) -> Tuple[Optional[float], List[Dict[str, Any]]]:
     """Read CPU package and all hwmon/thermal temperatures without spawning subprocesses."""
     sensors: List[Dict[str, Any]] = []
@@ -105,6 +179,11 @@ def read_cpu_temperatures(sys_root: Path = Path("/sys")) -> Tuple[Optional[float
     if hwmon_dir.is_dir():
         for hm in sorted(hwmon_dir.iterdir()):
             name = (read_text_safe(hm / "name") or hm.name).strip()
+            disk_model, disk_vendor = _hwmon_disk_model(hm, sys_root)
+            if is_virtual_disk_identity([disk_model], disk_vendor):
+                # Explicit virtual disk hwmon: ignore every temperature input,
+                # including plausible-looking 35 C or 0 C readings.
+                continue
             for inp in sorted(hm.glob("temp*_input")):
                 raw = read_text_safe(inp)
                 if not raw:

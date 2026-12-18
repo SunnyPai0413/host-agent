@@ -61,12 +61,35 @@ The dashboard is a zero-build, dependency-free static frontend served by `dashbo
 
 ### Backend collection capabilities
 
-- **Host identity**: declarative `monitoring.location` / `monitoring.zone`, full `/etc/os-release` fields, GPU model names from PCI/lspci, and GitOps deployment commit/status read from `nixos-deploy` transaction metadata, `last-good.json`, and `refs/nixos-deploy/last-successful` (never a remote latest commit).
+- **Host identity**: declarative `monitoring.location` / `monitoring.zone`, full `/etc/os-release` fields, GPU model names from PCI/lspci, and GitOps deployment commit/status read only from local Git metadata (`pending.json`, `.git/FETCH_HEAD`, symbolic/detached/packed `HEAD`) and `nixos-deploy` transaction metadata, `last-good.json`, and `refs/nixos-deploy/last-successful` (never fetch or query a remote).
 - **GPU**: hardware-driven collector independent of the Desktop profile. Supports AMD/Intel DRM sysfs (including Intel Arc LMEM and idle-residency utilization fallback) and NVIDIA via `nvidia-smi`, with per-device labels `gpu` and multi-GPU current state.
-- **Storage/SMART**: hardware-driven SMART collector independent of the Storage profile; standby-safe (`smartctl -n standby -j -a`), retains last valid data and collection time across sleeping/unavailable/unsupported states. Parses HDD ATA attributes, vendor-aware SATA SSD semantics (no generic ID inference for life/writes), full NVMe health log, SMART error logs, ZFS vdev topology, md RAID state, and decoupled mirror sync state. Disk history uses stable `disk` identifiers (WWN/serial) and split read/write await metrics weighted by the corresponding IO counts.
+- **Storage/SMART**: hardware-driven SMART collector independent of the Storage profile; standby-safe (`smartctl -n standby -j -a`), retains last valid data and collection time across sleeping/unavailable/unsupported states. Parses HDD ATA attributes, vendor-aware SATA SSD semantics (no generic ID inference for life/writes), full NVMe health log, SMART error logs, ZFS vdev topology, md RAID state, and decoupled mirror sync state. Disk history uses stable `disk` identifiers (WWN/serial) and split read/write await metrics weighted by the corresponding IO counts. Explicit virtual disk models have temperature readings filtered in SMART parsing/cache/metric writes, hwmon collection and read-only history queries while non-temperature health metrics are preserved.
 - **Network**: iproute2 addresses classified into public/LAN/Tailscale, default routes, policy rules, WireGuard/Tailscale/generic tunnel state with handshake information, while existing WAN/interface traffic collection avoids double-counting tunnel traffic.
 - **Services & roles**: listening sockets from procfs associated with systemd units, service failure/recovery events, GitOps commit/sync status, libvirt/Incus VM inventory when present, Mihomo controller upstream latency (real proxy-chain delay), and existing Gateway/Storage/Compute/Proxy/Desktop/IoT metrics.
 - **History**: new metrics include `disk.dev_read_await_ms`, `disk.dev_write_await_ms`, `disk.power_cycle_count`, HDD sector trends, NVMe media errors, `proxy.upstream_latency_ms`, and service up/down/restart series. Browser-observed host online history is stored locally by the dashboard; unobserved periods remain unknown and are never treated as offline.
+
+### GitOps deployment status semantics
+
+`deployment.target_commit` is resolved strictly from local metadata in this order: valid `pending.json.target`, explicit target-branch commit in `.git/FETCH_HEAD`, local Git `HEAD` (symbolic, detached or packed refs), otherwise `null`. `deployment.status_reason` is a stable machine-readable reason:
+
+| `status` | `status_reason` | Dashboard meaning |
+|---|---|---|
+| `error` | `rollback_failed` | 回滚失败 |
+| `in_progress` | `deploying` | 部署中 |
+| `warn` | `rolled_back` | 已回滚 |
+| `warn` | `target_blocked` | 当前目标被阻止 |
+| `ok` | `committed` | 部署成功 |
+| `unknown` | `unknown` | 状态未知 |
+
+`deployment` also exposes `target_commit` (`string | null`) and `target_blocked` (`boolean | null`), while retaining `commit`, `commit_verified`, `git_ref_commit`, `last_successful_commit`, `latest_phase`, `latest_target` and `blocked_count`. `/api/v1/summary` mirrors the same verdict through `deployment_status_reason`, `deployment_target_commit` and `deployment_target_blocked`. `blocked_count` is historical statistics only; only `transactions/<target_commit>/blocked` affects the current target, rolled-back transactions take precedence over their leftover blocked marker, a pre-created blocked marker during an active build is reported as deploying when `nixos-deploy.service` is running, and historical failures, old success refs or `reboot_pending` do not raise current alerts by themselves. When several commits share a closure, the committed transaction jointly matching the target and success ref is preferred. Deployment events ignore historical `blocked_count` changes and use target/status-reason transitions.
+
+### Virtual disk model matching and temperature filtering
+
+Model normalization (case, surrounding/repeated whitespace and known vendor prefixes) and conservative virtual disk rules live in `collectors/disk_identity.py` and are shared by SMART, hwmon, inventory and history queries. Explicit matched models include VMware (`VMware Virtual NVMe Disk`, `VMware Virtual S`, `VMware Virtual SATA Hard Drive`, VMware vendor + `Virtual disk`), QEMU/KVM (`QEMU HARDDISK`, `QEMU NVMe Ctrl`), VirtIO (`Virtio Block Device`), Hyper-V (`Msft Virtual Disk`, Msft vendor + `Virtual Disk`), VirtualBox (`VBOX HARDDISK`), Xen (`XENSRC PVDISK`), Parallels (`Virtual HDD [N]`, explicit Parallels virtual disk models) and AWS EBS (`Amazon Elastic Block Store`). Device names (`/dev/vd*`, `/dev/sd*`, `/dev/nvme*`), virtio bus/PCI vendor IDs, VM roles/hostnames, generic keywords (`Virtual`, `Disk`, `NVMe`) and missing/unknown/conflicting models never filter collection, protecting real passthrough disks.
+
+For matched virtual disks: `temp_c` / `max_temp_c` are `null`, NVMe `temperature_sensors` is empty, ATA temperature attribute readings are masked, `disk.temp_c` history is not written, `max_disk_temp_c` and temperature alerts exclude them, and cached `_last_valid` data is not restored for filtered temperatures or across device identity replacement. hwmon resolves the real sysfs device/NVMe controller/block-device model, ignores all temperature inputs of matched virtual disks (including plausible `35°C` and `0°C` readings) while preserving CPU/motherboard/GPU/ACPI thermal zones and passthrough disks; if no valid temperature remains, `max_c`/summary temperature is `null`.
+
+History filtering is read-only and applies to `/api/v1/metrics` (`raw`, `1m`, `5m`, `1h`, `1d`, `auto`) and `/api/v1/series` (ring and persisted), covering dashboard overview temperature curves, disk detail and historical max temperature. Series are associated through current SMART identities, inventory snapshots and stable `serial:` / `wwn:` / `dev:` plus legacy device label formats. Device-name reuse is attributed with the inventory snapshot covering that time bucket; when attribution is not reliable, data is preserved. Other metrics and shared timestamps stay aligned. No database migration, deletion, recalculation, backfill or history mutation is performed, and untraceable legacy aggregate temperature series are not guessed away.
 
 ### Verification
 
@@ -82,7 +105,8 @@ nix build .#dashboard --no-link
 - **SATA SSD 厂商/型号语义**：仅对明确匹配的具体型号系列（如 Samsung 750/840/850/860/870、Intel 320/710 与 SSDSC/对应零售 SATA 系列、Micron/Crucial、Kingston、SanDisk/WD、Toshiba/Kioxia、SK hynix）同时校验属性名称与单位后转换寿命、主机写入量、NAND 写入量、备用块余量、擦写次数、不可纠正错误、CRC 错误与异常断电次数；仅匹配厂商但无法确定系列/属性语义或单位时留空，只保留 ATA 原始属性及标准化值。
 - **HDD 氦气属性 22**：仅氦气盘或固件提供该属性时显示，否则显示「设备不支持 / 未报告」。
 - **SMART 状态与错误日志**：通过 `smartctl` JSON 消息区分休眠、设备打开失败、设备不支持与采集异常，不再单凭退出码位判定休眠；SMART 未采集、采集失败、设备不支持、健康未知与健康异常分别呈现，均不会显示为正常，并保留最近有效数据及采集时间。历史最高温与错误日志依赖设备实际上报；ATA 错误数量取日志 summary count（扩展表补充条目），NVMe 取 `num_err_log_entries`，不使用 revision 作为错误计数；不支持的设备显示空状态。
-- **GitOps Commit 对应关系**：当前运行 Commit 需与 `/run/current-system` 闭包及部署事务 `candidate`/`last-good`/`previous` 元数据匹配后才标记为已核对；回滚和手动切换历史 generation 按实际闭包映射，无法匹配的手动构建闭包不会冒用 `last-successful` 引用。
+- **GitOps Commit 对应关系**：当前运行 Commit 需与 `/run/current-system` 闭包及部署事务 `candidate`/`last-good`/`previous` 元数据匹配后才标记为已核对；回滚和手动切换历史 generation 按实际闭包映射，无法匹配的手动构建闭包、未知闭包或损坏/缺失元数据显示未知，不会冒用 `last-successful` 引用或伪造成功。
+- **虚拟磁盘历史温度**：只过滤能通过明确型号规则与当前 SMART/Inventory 快照可靠归属的 `disk.temp_c` 序列；无法追溯设备来源的旧版聚合温度、归属不明或存在冲突的记录保持原样，数据库原始历史不会被修改。型号为空、未知或仅有 VirtIO/PCI 接口信息（如 `0x1af4`）的设备保留温度采集。
 - **GPU 指标**：依赖驱动 sysfs 或 `nvidia-smi` 暴露的字段；部分驱动不提供利用率、显存、功耗或频率时对应字段为空。Intel Arc 利用率在无 `gpu_busy_percent` 时通过 idle residency 差分估算。NixOS 模块仅在 `hardware.nvidia.enabled = true`（`services.xserver.videoDrivers` 启用 `nvidia` 或启用 datacenter 驱动）时注入 `nvidia-smi` 工具路径；未启用 NVIDIA 驱动的主机不引入非自由驱动依赖，仍保留通用 NVIDIA 采集器及 Intel/AMD DRM 采集逻辑。
 - **代理上游延迟**：仅通过实际代理服务支持的接口采集（当前适配 Mihomo external-controller 的真实代理链路延迟）；Hysteria2 Server traffic API 不提供延迟字段，因此不会用普通网络 ping 冒充代理链路延迟。
 - **虚拟机**：仅当主机存在 libvirt（`virsh`）或 Incus（`incus`）后端时采集；未检测到后端时显示空状态。homelab-infra 当前未声明此类虚拟化后端。

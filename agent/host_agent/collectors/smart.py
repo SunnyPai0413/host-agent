@@ -7,9 +7,15 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from .base import CollectorContext, TickSnapshot, read_text_safe, run_readonly_cmd
-from .disk_identity import disk_identity
+from .disk_identity import (
+    disk_identity,
+    is_virtual_disk,
+    is_virtual_disk_identity,
+    normalize_disk_model,
+)
 
 HDD_ATTR_IDS = ("01", "05", "22", "187", "188", "193", "196", "197", "198", "199")
+ATA_TEMPERATURE_ATTR_IDS = frozenset({"190", "194"})
 
 # Model-series specific SATA SSD attribute semantics. Each entry is matched by an explicit
 # model/series regex (smartmontools drivedb + vendor SMART documentation) and each field
@@ -342,6 +348,45 @@ def _parse_error_log(data: Dict[str, Any]) -> Dict[str, Any]:
     return {"supported": False, "count": 0, "entries": []}
 
 
+def _is_ata_temperature_attribute(key: str, attr: Dict[str, Any]) -> bool:
+    if str(key) in ATA_TEMPERATURE_ATTR_IDS:
+        return True
+    aid = attr.get("id")
+    if aid is not None:
+        try:
+            if f"{int(aid):02d}" in ATA_TEMPERATURE_ATTR_IDS:
+                return True
+        except (TypeError, ValueError):
+            pass
+    name = str(attr.get("name") or "").lower()
+    return "temperature" in name or "airflow" in name
+
+
+def _mask_ata_temperature_attributes(attrs: Dict[str, Dict[str, Any]]) -> None:
+    for key, attr in attrs.items():
+        if not isinstance(attr, dict):
+            continue
+        if _is_ata_temperature_attribute(key, attr):
+            # Keep the attribute identity but remove every temperature reading.
+            attr["value"] = None
+            attr["worst"] = None
+            attr["raw"] = None
+            attr["raw_string"] = None
+
+
+def _apply_virtual_temperature_filter(parsed: Dict[str, Any]) -> Dict[str, Any]:
+    parsed["virtual"] = True
+    parsed["temp_c"] = None
+    parsed["max_temp_c"] = None
+    nvme = parsed.get("nvme")
+    if isinstance(nvme, dict):
+        nvme["temperature_sensors"] = []
+    attrs = parsed.get("ata_attributes")
+    if isinstance(attrs, dict):
+        _mask_ata_temperature_attributes(attrs)
+    return parsed
+
+
 def _empty_parsed(state: str, error: Optional[str] = None) -> Dict[str, Any]:
     return {
         "state": state,
@@ -357,6 +402,8 @@ def _empty_parsed(state: str, error: Optional[str] = None) -> Dict[str, Any]:
         "smart_errors_raw": None,
         "type": "unknown",
         "model": None,
+        "vendor": None,
+        "virtual": False,
         "serial": None,
         "firmware": None,
         "protocol": None,
@@ -474,12 +521,19 @@ def parse_smartctl_json(
     state, error = _classify_smart_state(data, rc, msg_text, msg_lower)
     if state != "active":
         out = _empty_parsed(state, error)
-        out["model"] = model or data.get("model_name")
+        model_name = model or data.get("model_name")
+        virtual = is_virtual_disk_identity([data.get("model_name"), model], vendor)
+        out["model"] = model_name
+        out["vendor"] = vendor
+        out["virtual"] = virtual
         out["serial"] = data.get("serial_number")
         out["firmware"] = data.get("firmware_version")
+        if virtual:
+            _apply_virtual_temperature_filter(out)
         return out
 
     model_name = data.get("model_name") or model
+    virtual = is_virtual_disk_identity([data.get("model_name"), model], vendor)
     serial = data.get("serial_number")
     firmware = data.get("firmware_version")
     device_info = data.get("device") or {}
@@ -511,17 +565,18 @@ def parse_smartctl_json(
         passed = None
 
     temp_obj = data.get("temperature") or {}
-    temp_c = _num(temp_obj.get("current"))
+    temp_c = None if virtual else _num(temp_obj.get("current"))
     max_temp_c = None
-    for key in ("maximum", "max"):
-        if key in temp_obj:
-            max_temp_c = _num(temp_obj.get(key))
-            if max_temp_c is not None:
-                break
-    if attrs.get("194"):
-        _, mmax = _parse_minmax_temp(_attr_raw_string(attrs["194"]))
-        if mmax is not None:
-            max_temp_c = mmax
+    if not virtual:
+        for key in ("maximum", "max"):
+            if key in temp_obj:
+                max_temp_c = _num(temp_obj.get(key))
+                if max_temp_c is not None:
+                    break
+        if attrs.get("194"):
+            _, mmax = _parse_minmax_temp(_attr_raw_string(attrs["194"]))
+            if mmax is not None:
+                max_temp_c = mmax
 
     power_on_hours = _num((data.get("power_on_time") or {}).get("hours"))
     power_cycle_count = _int(data.get("power_cycle_count"))
@@ -551,13 +606,15 @@ def parse_smartctl_json(
             ssd_life = max(0.0, min(100.0, 100.0 - float(percentage_used)))
         if total_written is None and data_units_written is not None:
             total_written = data_units_written * 512000.0
-        if temp_c is None:
+        if not virtual and temp_c is None:
             temp_c = _num(nvme_log.get("temperature"))
         if power_on_hours is None:
             power_on_hours = _num(nvme_log.get("power_on_hours"))
         if power_cycle_count is None:
             power_cycle_count = _int(nvme_log.get("power_cycles"))
         sensors = nvme_log.get("temperature_sensors")
+        if virtual:
+            sensors = []
         nvme = {
             "percentage_used": percentage_used,
             "critical_warning": _int(nvme_log.get("critical_warning")),
@@ -597,7 +654,7 @@ def parse_smartctl_json(
         smart_errors += int(error_log["count"])
         any_err = True
 
-    return {
+    result = {
         "state": "active",
         "woken": False,
         "error": None,
@@ -611,6 +668,8 @@ def parse_smartctl_json(
         "smart_errors_raw": smart_errors if any_err else None,
         "type": disk_type,
         "model": model_name,
+        "vendor": vendor,
+        "virtual": virtual,
         "serial": serial,
         "firmware": firmware,
         "protocol": protocol,
@@ -622,6 +681,9 @@ def parse_smartctl_json(
         "nvme": nvme,
         "error_log": error_log,
     }
+    if virtual:
+        _apply_virtual_temperature_filter(result)
+    return result
 
 
 class SmartCollector:
@@ -631,6 +693,29 @@ class SmartCollector:
         self._last_valid: Dict[str, Dict[str, Any]] = {}
         self._last_state: Dict[str, str] = {}
         self._last_error_count: Dict[str, int] = {}
+
+    @staticmethod
+    def _same_device(prev: Dict[str, Any], ident: Dict[str, Any], parsed: Dict[str, Any]) -> bool:
+        """Detect device replacement at a reused kernel block-device name."""
+        prev_sid = prev.get("stable_id")
+        cur_sid = ident.get("id")
+        if prev_sid and cur_sid and prev_sid != cur_sid:
+            return False
+        prev_serial = prev.get("serial")
+        cur_serial = parsed.get("serial") or ident.get("serial")
+        if prev_serial and cur_serial and prev_serial != cur_serial:
+            return False
+        prev_wwn = prev.get("wwn") or (prev_sid[4:] if isinstance(prev_sid, str) and prev_sid.startswith("wwn:") else None)
+        cur_wwn = ident.get("wwn")
+        if prev_wwn and cur_wwn and prev_wwn != cur_wwn:
+            return False
+        prev_model = normalize_disk_model(prev.get("model"))
+        cur_model = normalize_disk_model(parsed.get("model") or ident.get("model"))
+        # If the device has no stable serial/WWN, a model change is the only
+        # reliable replacement signal and must not reuse the old cache.
+        if isinstance(cur_sid, str) and cur_sid.startswith("dev:") and prev_model and cur_model and prev_model != cur_model:
+            return False
+        return True
 
     def collect(self, ctx: CollectorContext) -> None:
         smartctl = ctx.tool("smartctl")
@@ -654,8 +739,23 @@ class SmartCollector:
             parsed["stable_id"] = stable_id
             parsed["device"] = dev
             parsed["last_attempt_at"] = int(now)
+            parsed["vendor"] = parsed.get("vendor") or ident.get("vendor")
+            virtual = bool(parsed.get("virtual")) or is_virtual_disk_identity(
+                [parsed.get("model"), ident.get("model")],
+                ident.get("vendor") or parsed.get("vendor"),
+            )
+            parsed["virtual"] = virtual
             prev = self._last_valid.get(dev)
             prev_state = self._last_state.get(dev)
+            if prev is not None and not self._same_device(prev, ident, parsed):
+                prev_sid = prev.get("stable_id")
+                if prev_sid:
+                    self._last_error_count.pop(prev_sid, None)
+                self._last_error_count.pop(stable_id, None)
+                self._last_valid.pop(dev, None)
+                self._last_state.pop(dev, None)
+                prev = None
+                prev_state = None
 
             if parsed.get("state") == "active":
                 if prev:
@@ -665,10 +765,14 @@ class SmartCollector:
                         "model", "serial", "firmware", "protocol", "rotation_rate",
                         "ata_attributes", "hdd", "sata", "nvme",
                     ):
+                        if virtual and key in ("temp_c", "max_temp_c"):
+                            continue
                         if parsed.get(key) in (None, {}, []):
                             parsed[key] = prev.get(key)
                     if not parsed.get("error_log", {}).get("supported") and prev.get("error_log"):
                         parsed["error_log"] = prev["error_log"]
+                if virtual:
+                    _apply_virtual_temperature_filter(parsed)
                 parsed["collected_at"] = int(now)
                 self._last_valid[dev] = dict(parsed)
                 entry = parsed
@@ -680,14 +784,19 @@ class SmartCollector:
                 entry["last_attempt_at"] = int(now)
                 entry["stable_id"] = stable_id
                 entry["device"] = dev
+                entry["vendor"] = entry.get("vendor") or ident.get("vendor")
+                if virtual or entry.get("virtual"):
+                    _apply_virtual_temperature_filter(entry)
             else:
                 entry = parsed
                 entry["collected_at"] = None
+                if virtual:
+                    _apply_virtual_temperature_filter(entry)
 
             smart_map[dev] = entry
             state = entry.get("state")
             if state == "active":
-                if entry.get("temp_c") is not None:
+                if not entry.get("virtual") and entry.get("temp_c") is not None:
                     max_disk_temp = entry["temp_c"] if max_disk_temp is None else max(max_disk_temp, entry["temp_c"])
                 if entry.get("ssd_life_remaining_pct") is not None:
                     min_ssd_life = (
@@ -716,7 +825,11 @@ class SmartCollector:
         ident: Dict[str, Any],
     ) -> None:
         labels = {"disk": stable_id}
-        if entry.get("temp_c") is not None:
+        virtual = bool(entry.get("virtual")) or is_virtual_disk_identity(
+            [entry.get("model"), ident.get("model")],
+            ident.get("vendor") or entry.get("vendor"),
+        )
+        if not virtual and entry.get("temp_c") is not None:
             ctx.record_metric("disk.temp_c", entry["temp_c"], now, labels=labels)
         if entry.get("ssd_life_remaining_pct") is not None:
             ctx.record_metric("disk.ssd_life_remaining_pct", entry["ssd_life_remaining_pct"], now, labels=labels)
